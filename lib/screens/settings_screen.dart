@@ -7,42 +7,48 @@ class SettingsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final themeProvider = Provider.of<ThemeProvider>(context);
-    final isDark = themeProvider.isDarkMode;
-
     return Scaffold(
       appBar: AppBar(
-        title: Text('Settings', style: TextStyle(fontWeight: FontWeight.bold)),
+        title: const Text(
+          'Settings',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
         elevation: 0,
-        backgroundColor: Colors.black,
+        // Use the theme background instead of hardcoded Colors.black
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       ),
-      body: ListView(
-        padding: EdgeInsets.all(16.0),
-        children: [
-          _buildSectionHeader(context, 'Appearance'),
-          SwitchListTile(
-            title: Text(
-              'Dark Mode',
-              style: TextStyle(fontWeight: FontWeight.bold),
-            ),
-            subtitle: Text('Toggle between dark and light themes'),
-            value: isDark,
-            activeTrackColor: Theme.of(
-              context,
-            ).primaryColor.withValues(alpha: 0.5),
-            activeThumbColor: Theme.of(context).primaryColor,
-            onChanged: (value) => themeProvider.toggleTheme(value),
-            secondary: Icon(isDark ? Icons.dark_mode : Icons.light_mode),
-          ),
-          Divider(height: 32),
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8.0),
-            child: Text(
-              'Other controls like Sleep Timer and Alarm are now available directly in the profile menu on the Home screen for your convenience.',
-              style: TextStyle(color: Colors.grey, fontSize: 13),
-            ),
-          ),
-        ],
+      body: Consumer<ThemeProvider>(
+        builder: (context, themeProvider, _) {
+          final isDark = themeProvider.isDarkMode;
+          return ListView(
+            padding: const EdgeInsets.all(16.0),
+            children: [
+              _buildSectionHeader(context, 'Appearance'),
+              SwitchListTile(
+                title: const Text(
+                  'Dark Mode',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+                subtitle: const Text('Toggle between dark and light themes'),
+                value: isDark,
+                activeTrackColor: Theme.of(
+                  context,
+                ).primaryColor.withValues(alpha: 0.5),
+                activeThumbColor: Theme.of(context).primaryColor,
+                onChanged: (value) => themeProvider.toggleTheme(value),
+                secondary: Icon(isDark ? Icons.dark_mode : Icons.light_mode),
+              ),
+              const Divider(height: 32),
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8.0),
+                child: Text(
+                  'Other controls like Sleep Timer and Alarm are now available directly in the profile menu on the Home screen for your convenience.',
+                  style: TextStyle(color: Colors.grey, fontSize: 13),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

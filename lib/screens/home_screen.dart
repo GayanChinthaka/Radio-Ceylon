@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/channel_provider.dart';
@@ -8,6 +9,10 @@ import 'edit_channels_screen.dart';
 import 'settings_screen.dart';
 import 'about_screen.dart';
 import 'alarm_setup_screen.dart';
+
+// ---------------------------------------------------------------------------
+// Home Screen
+// ---------------------------------------------------------------------------
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -20,6 +25,9 @@ class _HomeScreenState extends State<HomeScreen>
     with SingleTickerProviderStateMixin {
   late AnimationController _glowController;
   late Animation<double> _glowAnimation;
+
+  /// Cancellable sleep timer – prevents dangling callbacks after dispose.
+  Timer? _sleepTimer;
 
   @override
   void initState() {
@@ -41,8 +49,24 @@ class _HomeScreenState extends State<HomeScreen>
   @override
   void dispose() {
     _glowController.dispose();
+    _sleepTimer?.cancel();
     super.dispose();
   }
+
+  // -------------------------------------------------------------------------
+  // Helpers
+  // -------------------------------------------------------------------------
+
+  void _startSleepTimer(int minutes) {
+    _sleepTimer?.cancel();
+    _sleepTimer = Timer(Duration(minutes: minutes), () {
+      Provider.of<ChannelProvider>(context, listen: false).stop();
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Build
+  // -------------------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
@@ -166,37 +190,67 @@ class _HomeScreenState extends State<HomeScreen>
             ],
           ),
         ),
-        body: Consumer<ChannelProvider>(
-          builder: (context, provider, child) {
-            if (provider.channels.isEmpty) {
-              return const Center(child: CircularProgressIndicator());
-            }
-
-            return Column(
-              children: [
-                Expanded(
-                  child: TabBarView(
-                    children: [
-                      _buildChannelGrid(provider, provider.channels),
-                      _buildChannelGrid(provider, provider.bookmarkedChannels),
-                    ],
+        // -------------------------------------------------------------------
+        // Body – two Selectors so grid and player rebuild independently.
+        // -------------------------------------------------------------------
+        body: Column(
+          children: [
+            // Grid – rebuilds only when the channel list or current-channel id changes.
+            Expanded(
+              child:
+                  Selector<
+                    ChannelProvider,
+                    ({
+                      List<Channel> all,
+                      List<Channel> bookmarked,
+                      String? currentId,
+                    })
+                  >(
+                    selector: (_, p) => (
+                      all: p.channels,
+                      bookmarked: p.bookmarkedChannels,
+                      currentId: p.currentChannel?.id,
+                    ),
+                    shouldRebuild: (prev, next) =>
+                        prev.currentId != next.currentId ||
+                        prev.all != next.all ||
+                        prev.bookmarked != next.bookmarked,
+                    builder: (context, data, _) {
+                      if (data.all.isEmpty) {
+                        return const Center(child: CircularProgressIndicator());
+                      }
+                      return TabBarView(
+                        children: [
+                          _buildChannelGrid(data.all, data.currentId),
+                          _buildChannelGrid(data.bookmarked, data.currentId),
+                        ],
+                      );
+                    },
                   ),
-                ),
-                if (provider.currentChannel != null)
-                  _buildBottomPlayer(provider),
-              ],
-            );
-          },
+            ),
+            // Bottom player – rebuilds only when currentChannel changes.
+            Selector<ChannelProvider, Channel?>(
+              selector: (_, p) => p.currentChannel,
+              builder: (context, currentChannel, _) {
+                if (currentChannel == null) return const SizedBox.shrink();
+                return _BottomPlayer(channel: currentChannel);
+              },
+            ),
+          ],
         ),
       ),
     );
   }
 
-  Widget _buildChannelGrid(ChannelProvider provider, List<Channel> channels) {
+  // -------------------------------------------------------------------------
+  // Channel grid
+  // -------------------------------------------------------------------------
+
+  Widget _buildChannelGrid(List<Channel> channels, String? currentId) {
     if (channels.isEmpty) {
       return Center(
         child: Text(
-          "No channels here.",
+          'No channels here.',
           style: TextStyle(color: Theme.of(context).disabledColor),
         ),
       );
@@ -212,23 +266,192 @@ class _HomeScreenState extends State<HomeScreen>
       itemCount: channels.length,
       itemBuilder: (context, index) {
         final channel = channels[index];
-        final isPlayingThis = provider.currentChannel?.id == channel.id;
-
-        return _buildChannelCard(context, provider, channel, isPlayingThis);
+        return _ChannelCard(
+          key: ValueKey(channel.id),
+          channel: channel,
+          isPlayingThis: currentId == channel.id,
+          glowAnimation: _glowAnimation,
+        );
       },
     );
   }
 
-  Widget _buildChannelCard(
-    BuildContext context,
-    ChannelProvider provider,
-    Channel channel,
-    bool isPlayingThis,
-  ) {
+  // -------------------------------------------------------------------------
+  // Sleep Timer dialogs
+  // -------------------------------------------------------------------------
+
+  void _showSleepTimerDialog(BuildContext context) {
+    final options = [15, 30, 45, 60];
+    showDialog(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          backgroundColor: Theme.of(context).cardColor,
+          title: Text(
+            'Sleep Timer',
+            style: TextStyle(
+              color: Theme.of(context).textTheme.bodyLarge?.color,
+            ),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                title: Text(
+                  'Off',
+                  style: TextStyle(
+                    color: Theme.of(context).textTheme.bodyLarge?.color,
+                  ),
+                ),
+                onTap: () {
+                  _sleepTimer?.cancel();
+                  Navigator.pop(context);
+                },
+              ),
+              ...options.map(
+                (mins) => ListTile(
+                  title: Text(
+                    '$mins minutes',
+                    style: TextStyle(
+                      color: Theme.of(context).textTheme.bodyLarge?.color,
+                    ),
+                  ),
+                  onTap: () {
+                    _startSleepTimer(mins);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('Radio will stop in $mins minutes.'),
+                      ),
+                    );
+                    Navigator.pop(context);
+                  },
+                ),
+              ),
+              ListTile(
+                title: Text(
+                  'Other...',
+                  style: TextStyle(
+                    color: Theme.of(context).textTheme.bodyLarge?.color,
+                  ),
+                ),
+                onTap: () {
+                  Navigator.pop(context);
+                  _showCustomSleepTimerDialog(context);
+                },
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  void _showCustomSleepTimerDialog(BuildContext context) {
+    showDialog(
+      context: context,
+      builder: (dialogContext) {
+        // StatefulBuilder owns the controller so it is guaranteed to be
+        // disposed when the dialog widget is removed from the tree.
+        return _CustomSleepTimerDialog(
+          onSet: (mins) {
+            _startSleepTimer(mins);
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Radio will stop in $mins minutes.')),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Custom Sleep Timer dialog – owns its own TextEditingController
+// ---------------------------------------------------------------------------
+
+class _CustomSleepTimerDialog extends StatefulWidget {
+  final void Function(int minutes) onSet;
+
+  const _CustomSleepTimerDialog({required this.onSet});
+
+  @override
+  State<_CustomSleepTimerDialog> createState() =>
+      _CustomSleepTimerDialogState();
+}
+
+class _CustomSleepTimerDialogState extends State<_CustomSleepTimerDialog> {
+  final TextEditingController _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: Theme.of(context).cardColor,
+      title: Text(
+        'Custom Sleep Timer',
+        style: TextStyle(color: Theme.of(context).textTheme.bodyLarge?.color),
+      ),
+      content: TextField(
+        controller: _controller,
+        keyboardType: TextInputType.number,
+        style: TextStyle(color: Theme.of(context).textTheme.bodyLarge?.color),
+        decoration: InputDecoration(
+          hintText: 'Enter minutes',
+          hintStyle: TextStyle(color: Theme.of(context).disabledColor),
+          enabledBorder: UnderlineInputBorder(
+            borderSide: BorderSide(color: Theme.of(context).primaryColor),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          onPressed: () {
+            final mins = int.tryParse(_controller.text);
+            if (mins != null && mins > 0) {
+              widget.onSet(mins);
+              Navigator.pop(context);
+            }
+          },
+          child: const Text('Set'),
+        ),
+      ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Channel Card – extracted widget for element reuse in the grid
+// ---------------------------------------------------------------------------
+
+class _ChannelCard extends StatelessWidget {
+  final Channel channel;
+  final bool isPlayingThis;
+  final Animation<double> glowAnimation;
+
+  const _ChannelCard({
+    super.key,
+    required this.channel,
+    required this.isPlayingThis,
+    required this.glowAnimation,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final provider = Provider.of<ChannelProvider>(context, listen: false);
+
     return GestureDetector(
       onTap: () => provider.playChannel(channel),
       child: AnimatedBuilder(
-        animation: _glowAnimation,
+        animation: glowAnimation,
         builder: (context, child) {
           final isActivelyPlaying = isPlayingThis && provider.isPlaying;
           return Container(
@@ -238,7 +461,7 @@ class _HomeScreenState extends State<HomeScreen>
               border: Border.all(
                 color: isPlayingThis
                     ? Theme.of(context).primaryColor.withValues(
-                        alpha: isActivelyPlaying ? _glowAnimation.value : 1.0,
+                        alpha: isActivelyPlaying ? glowAnimation.value : 1.0,
                       )
                     : Colors.transparent,
                 width: 2,
@@ -247,13 +470,13 @@ class _HomeScreenState extends State<HomeScreen>
                   ? [
                       BoxShadow(
                         color: Theme.of(context).primaryColor.withValues(
-                          alpha: 0.4 * _glowAnimation.value,
+                          alpha: 0.4 * glowAnimation.value,
                         ),
-                        blurRadius: 15 * _glowAnimation.value,
+                        blurRadius: 15 * glowAnimation.value,
                         spreadRadius: 2,
                       ),
                     ]
-                  : [],
+                  : const [],
             ),
             child: child,
           );
@@ -330,13 +553,14 @@ class _HomeScreenState extends State<HomeScreen>
                     Padding(
                       padding: const EdgeInsets.only(top: 8.0),
                       child: StreamBuilder<PlayerState>(
-                        stream: provider.playerStateStream,
+                        stream: Provider.of<ChannelProvider>(
+                          context,
+                          listen: false,
+                        ).playerStateStream,
                         builder: (context, snapshot) {
-                          final playerState = snapshot.data;
-                          final processingState = playerState?.processingState;
-
-                          if (processingState == ProcessingState.loading ||
-                              processingState == ProcessingState.buffering) {
+                          final state = snapshot.data?.processingState;
+                          if (state == ProcessingState.loading ||
+                              state == ProcessingState.buffering) {
                             return Container(
                               margin: const EdgeInsets.symmetric(
                                 horizontal: 24,
@@ -372,14 +596,27 @@ class _HomeScreenState extends State<HomeScreen>
       ),
     );
   }
+}
 
-  Widget _buildBottomPlayer(ChannelProvider provider) {
+// ---------------------------------------------------------------------------
+// Bottom Player – extracted widget with its own StreamBuilder scope
+// ---------------------------------------------------------------------------
+
+class _BottomPlayer extends StatelessWidget {
+  final Channel channel;
+
+  const _BottomPlayer({required this.channel});
+
+  @override
+  Widget build(BuildContext context) {
+    final provider = Provider.of<ChannelProvider>(context, listen: false);
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(30)),
-        boxShadow: const [
+      decoration: const BoxDecoration(
+        color: null, // filled below via theme
+        borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
+        boxShadow: [
           BoxShadow(
             color: Colors.black54,
             blurRadius: 10,
@@ -387,269 +624,153 @@ class _HomeScreenState extends State<HomeScreen>
           ),
         ],
       ),
-      child: SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Theme.of(context).cardColor,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(30)),
+        ),
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Hero(
-                  tag: 'player_logo',
-                  child: Container(
-                    width: 50,
-                    height: 50,
-                    decoration: const BoxDecoration(shape: BoxShape.circle),
-                    child: ClipOval(
-                      child: provider.currentChannel?.logo != null
-                          ? CachedNetworkImage(
-                              imageUrl: provider.currentChannel!.logo!,
-                              fit: BoxFit.cover,
-                            )
-                          : Container(
-                              color: Colors.grey[800],
-                              child: const Icon(
-                                Icons.radio,
-                                color: Colors.white,
-                              ),
-                            ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        provider.currentChannel?.name ?? 'Unknown',
-                        style: TextStyle(
-                          color: Theme.of(context).textTheme.bodyLarge?.color,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 16,
+                Row(
+                  children: [
+                    Hero(
+                      tag: 'player_logo',
+                      child: Container(
+                        width: 50,
+                        height: 50,
+                        decoration: const BoxDecoration(shape: BoxShape.circle),
+                        child: ClipOval(
+                          child: channel.logo != null
+                              ? CachedNetworkImage(
+                                  imageUrl: channel.logo!,
+                                  fit: BoxFit.cover,
+                                )
+                              : Container(
+                                  color: Colors.grey[800],
+                                  child: const Icon(
+                                    Icons.radio,
+                                    color: Colors.white,
+                                  ),
+                                ),
                         ),
                       ),
-                      StreamBuilder<PlayerState>(
-                        stream: provider.playerStateStream,
-                        builder: (context, snapshot) {
-                          final state = snapshot.data?.processingState;
-                          String statusInfo = "Playing";
-                          if (state == ProcessingState.loading ||
-                              state == ProcessingState.buffering) {
-                            statusInfo = "Buffering...";
-                          } else if (snapshot.data?.playing == false) {
-                            statusInfo = "Stopped";
-                          }
-                          return Text(
-                            statusInfo,
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            channel.name,
                             style: TextStyle(
+                              color: Theme.of(
+                                context,
+                              ).textTheme.bodyLarge?.color,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 16,
+                            ),
+                          ),
+                          StreamBuilder<PlayerState>(
+                            stream: provider.playerStateStream,
+                            builder: (context, snapshot) {
+                              final state = snapshot.data?.processingState;
+                              String statusInfo = 'Playing';
+                              if (state == ProcessingState.loading ||
+                                  state == ProcessingState.buffering) {
+                                statusInfo = 'Buffering...';
+                              } else if (snapshot.data?.playing == false) {
+                                statusInfo = 'Stopped';
+                              }
+                              return Text(
+                                statusInfo,
+                                style: TextStyle(
+                                  color: Theme.of(context).primaryColor,
+                                  fontSize: 12,
+                                ),
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                    StreamBuilder<PlayerState>(
+                      stream: provider.playerStateStream,
+                      builder: (context, snapshot) {
+                        final playerState = snapshot.data;
+                        final processingState = playerState?.processingState;
+                        final playing = playerState?.playing;
+
+                        if (processingState == ProcessingState.loading ||
+                            processingState == ProcessingState.buffering) {
+                          return Container(
+                            margin: const EdgeInsets.all(8.0),
+                            width: 32.0,
+                            height: 32.0,
+                            child: CircularProgressIndicator(
                               color: Theme.of(context).primaryColor,
-                              fontSize: 12,
                             ),
                           );
-                        },
-                      ),
-                    ],
-                  ),
+                        } else if (playing != true) {
+                          return IconButton(
+                            icon: const Icon(
+                              Icons.play_arrow,
+                              color: Colors.white,
+                              size: 32,
+                            ),
+                            onPressed: () => provider.playChannel(channel),
+                          );
+                        } else {
+                          return IconButton(
+                            icon: const Icon(
+                              Icons.stop,
+                              color: Colors.white,
+                              size: 32,
+                            ),
+                            onPressed: provider.stop,
+                          );
+                        }
+                      },
+                    ),
+                  ],
                 ),
-                StreamBuilder<PlayerState>(
-                  stream: provider.playerStateStream,
+                StreamBuilder<double>(
+                  stream: provider.volumeStream,
                   builder: (context, snapshot) {
-                    final playerState = snapshot.data;
-                    final processingState = playerState?.processingState;
-                    final playing = playerState?.playing;
-
-                    if (processingState == ProcessingState.loading ||
-                        processingState == ProcessingState.buffering) {
-                      return Container(
-                        margin: const EdgeInsets.all(8.0),
-                        width: 32.0,
-                        height: 32.0,
-                        child: CircularProgressIndicator(
-                          color: Theme.of(context).primaryColor,
+                    final volume = snapshot.data ?? 1.0;
+                    return Row(
+                      children: [
+                        Icon(
+                          volume == 0 ? Icons.volume_off : Icons.volume_down,
+                          color: Colors.grey,
+                          size: 20,
                         ),
-                      );
-                    } else if (playing != true) {
-                      return IconButton(
-                        icon: const Icon(
-                          Icons.play_arrow,
-                          color: Colors.white,
-                          size: 32,
+                        Expanded(
+                          child: Slider(
+                            value: volume,
+                            min: 0.0,
+                            max: 1.0,
+                            activeColor: Theme.of(context).primaryColor,
+                            onChanged: provider.setVolume,
+                          ),
                         ),
-                        onPressed: () =>
-                            provider.playChannel(provider.currentChannel!),
-                      );
-                    } else {
-                      return IconButton(
-                        icon: const Icon(
-                          Icons.stop,
-                          color: Colors.white,
-                          size: 32,
+                        const Icon(
+                          Icons.volume_up,
+                          color: Colors.grey,
+                          size: 20,
                         ),
-                        onPressed: provider.stop,
-                      );
-                    }
+                      ],
+                    );
                   },
                 ),
               ],
             ),
-            StreamBuilder<double>(
-              stream: provider.volumeStream,
-              builder: (context, snapshot) {
-                final volume = snapshot.data ?? 1.0;
-                return Row(
-                  children: [
-                    Icon(
-                      volume == 0 ? Icons.volume_off : Icons.volume_down,
-                      color: Colors.grey,
-                      size: 20,
-                    ),
-                    Expanded(
-                      child: Slider(
-                        value: volume,
-                        min: 0.0,
-                        max: 1.0,
-                        activeColor: Theme.of(context).primaryColor,
-                        onChanged: provider.setVolume,
-                      ),
-                    ),
-                    const Icon(Icons.volume_up, color: Colors.grey, size: 20),
-                  ],
-                );
-              },
-            ),
-          ],
+          ),
         ),
       ),
-    );
-  }
-
-  void _showSleepTimerDialog(BuildContext context) {
-    final options = [15, 30, 45, 60];
-    showDialog(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          backgroundColor: Theme.of(context).cardColor,
-          title: Text(
-            'Sleep Timer',
-            style: TextStyle(
-              color: Theme.of(context).textTheme.bodyLarge?.color,
-            ),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                title: Text(
-                  'Off',
-                  style: TextStyle(
-                    color: Theme.of(context).textTheme.bodyLarge?.color,
-                  ),
-                ),
-                onTap: () {
-                  Navigator.pop(context);
-                },
-              ),
-              ...options.map(
-                (mins) => ListTile(
-                  title: Text(
-                    '$mins minutes',
-                    style: TextStyle(
-                      color: Theme.of(context).textTheme.bodyLarge?.color,
-                    ),
-                  ),
-                  onTap: () {
-                    final provider = Provider.of<ChannelProvider>(
-                      context,
-                      listen: false,
-                    );
-                    Future.delayed(Duration(minutes: mins), () {
-                      provider.stop();
-                    });
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text('Radio will stop in $mins minutes.'),
-                      ),
-                    );
-                    Navigator.pop(context);
-                  },
-                ),
-              ),
-              ListTile(
-                title: Text(
-                  'Other...',
-                  style: TextStyle(
-                    color: Theme.of(context).textTheme.bodyLarge?.color,
-                  ),
-                ),
-                onTap: () {
-                  Navigator.pop(context);
-                  _showCustomSleepTimerDialog(context);
-                },
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  void _showCustomSleepTimerDialog(BuildContext context) {
-    final TextEditingController controller = TextEditingController();
-    showDialog(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          backgroundColor: Theme.of(context).cardColor,
-          title: Text(
-            'Custom Sleep Timer',
-            style: TextStyle(
-              color: Theme.of(context).textTheme.bodyLarge?.color,
-            ),
-          ),
-          content: TextField(
-            controller: controller,
-            keyboardType: TextInputType.number,
-            style: TextStyle(
-              color: Theme.of(context).textTheme.bodyLarge?.color,
-            ),
-            decoration: InputDecoration(
-              hintText: 'Enter minutes',
-              hintStyle: TextStyle(color: Theme.of(context).disabledColor),
-              enabledBorder: UnderlineInputBorder(
-                borderSide: BorderSide(color: Theme.of(context).primaryColor),
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel'),
-            ),
-            TextButton(
-              onPressed: () {
-                final mins = int.tryParse(controller.text);
-                if (mins != null && mins > 0) {
-                  final provider = Provider.of<ChannelProvider>(
-                    context,
-                    listen: false,
-                  );
-                  Future.delayed(Duration(minutes: mins), () {
-                    provider.stop();
-                  });
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('Radio will stop in $mins minutes.'),
-                    ),
-                  );
-                  Navigator.pop(context);
-                }
-              },
-              child: const Text('Set'),
-            ),
-          ],
-        );
-      },
     );
   }
 }

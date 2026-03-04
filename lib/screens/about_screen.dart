@@ -14,16 +14,19 @@ class AboutScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text('About Us', style: TextStyle(fontWeight: FontWeight.bold)),
+        title: const Text(
+          'About Us',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
         elevation: 0,
         backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       ),
       body: SingleChildScrollView(
-        padding: EdgeInsets.all(24.0),
+        padding: const EdgeInsets.all(24.0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            SizedBox(height: 20),
+            const SizedBox(height: 20),
             Container(
               width: 100,
               height: 100,
@@ -37,7 +40,7 @@ class AboutScreen extends StatelessWidget {
                 color: Theme.of(context).primaryColor,
               ),
             ),
-            SizedBox(height: 24),
+            const SizedBox(height: 24),
             Text(
               'Radio Ceylon',
               style: TextStyle(
@@ -53,21 +56,21 @@ class AboutScreen extends StatelessWidget {
                 fontSize: 16,
               ),
             ),
-            SizedBox(height: 40),
+            const SizedBox(height: 40),
             _buildInfoCard(
               context,
               'Developer',
               'Gayan Chinthaka',
               Icons.person_outline,
             ),
-            SizedBox(height: 16),
+            const SizedBox(height: 16),
             _buildInfoCard(
               context,
               'Company',
               'Pokerlanka',
               Icons.business_outlined,
             ),
-            SizedBox(height: 48),
+            const SizedBox(height: 48),
             Text(
               'Support the Development',
               style: TextStyle(
@@ -76,12 +79,12 @@ class AboutScreen extends StatelessWidget {
                 color: Theme.of(context).textTheme.bodyLarge?.color,
               ),
             ),
-            SizedBox(height: 16),
+            const SizedBox(height: 16),
             ElevatedButton.icon(
               onPressed: () =>
                   _launchUrl('https://www.buymeacoffee.com/gayanchinthaka'),
-              icon: Icon(Icons.coffee, color: Colors.black),
-              label: Text(
+              icon: const Icon(Icons.coffee, color: Colors.black),
+              label: const Text(
                 'Buy me a coffee',
                 style: TextStyle(
                   color: Colors.black,
@@ -90,13 +93,16 @@ class AboutScreen extends StatelessWidget {
               ),
               style: ElevatedButton.styleFrom(
                 backgroundColor: Colors.amber,
-                padding: EdgeInsets.symmetric(horizontal: 32, vertical: 16),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 32,
+                  vertical: 16,
+                ),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(30),
                 ),
               ),
             ),
-            SizedBox(height: 40),
+            const SizedBox(height: 40),
             Text(
               '© 2026 Pokerlanka. All rights reserved.',
               style: TextStyle(
@@ -117,7 +123,7 @@ class AboutScreen extends StatelessWidget {
     IconData icon,
   ) {
     return Container(
-      padding: EdgeInsets.all(16),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: Theme.of(context).cardColor,
         borderRadius: BorderRadius.circular(15),
@@ -125,7 +131,7 @@ class AboutScreen extends StatelessWidget {
       child: Row(
         children: [
           Icon(icon, color: Theme.of(context).primaryColor),
-          SizedBox(width: 16),
+          const SizedBox(width: 16),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

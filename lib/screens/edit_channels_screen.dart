@@ -12,7 +12,7 @@ class EditChannelsScreen extends StatelessWidget {
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        title: Text(
+        title: const Text(
           'Edit Channels',
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
@@ -20,7 +20,7 @@ class EditChannelsScreen extends StatelessWidget {
         elevation: 0,
         actions: [
           IconButton(
-            icon: Icon(Icons.restore),
+            icon: const Icon(Icons.restore),
             tooltip: 'Restore Defaults',
             onPressed: () => _confirmRestoreDefaults(context),
           ),
@@ -33,7 +33,7 @@ class EditChannelsScreen extends StatelessWidget {
           if (channels.isEmpty) {
             return Center(
               child: Text(
-                "No channels available.",
+                'No channels available.',
                 style: TextStyle(color: Theme.of(context).disabledColor),
               ),
             );
@@ -50,7 +50,7 @@ class EditChannelsScreen extends StatelessWidget {
                       ? CachedNetworkImageProvider(channel.logo!)
                       : null,
                   child: channel.logo == null
-                      ? Icon(Icons.radio, color: Colors.white)
+                      ? const Icon(Icons.radio, color: Colors.white)
                       : null,
                 ),
                 title: Text(
@@ -61,7 +61,7 @@ class EditChannelsScreen extends StatelessWidget {
                 ),
                 subtitle: Text(
                   channel.url,
-                  style: TextStyle(color: Colors.grey),
+                  style: const TextStyle(color: Colors.grey),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -69,12 +69,12 @@ class EditChannelsScreen extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
-                      icon: Icon(Icons.edit, color: Colors.blueAccent),
+                      icon: const Icon(Icons.edit, color: Colors.blueAccent),
                       onPressed: () =>
                           _showAddEditChannelDialog(context, channel: channel),
                     ),
                     IconButton(
-                      icon: Icon(Icons.delete, color: Colors.redAccent),
+                      icon: const Icon(Icons.delete, color: Colors.redAccent),
                       onPressed: () => provider.removeChannel(channel.id),
                     ),
                   ],
@@ -86,8 +86,8 @@ class EditChannelsScreen extends StatelessWidget {
       ),
       floatingActionButton: FloatingActionButton(
         backgroundColor: Theme.of(context).primaryColor,
-        child: Icon(Icons.add, color: Colors.black),
         onPressed: () => _showAddEditChannelDialog(context),
+        child: const Icon(Icons.add, color: Colors.black),
       ),
     );
   }
@@ -98,18 +98,18 @@ class EditChannelsScreen extends StatelessWidget {
       builder: (context) {
         return AlertDialog(
           backgroundColor: Colors.grey[900],
-          title: Text(
+          title: const Text(
             'Restore Defaults?',
             style: TextStyle(color: Colors.white),
           ),
-          content: Text(
+          content: const Text(
             'This will remove all custom channels and revert edits to original channels.',
             style: TextStyle(color: Colors.white70),
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context),
-              child: Text('Cancel', style: TextStyle(color: Colors.grey)),
+              child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
             ),
             TextButton(
               onPressed: () {
@@ -119,7 +119,10 @@ class EditChannelsScreen extends StatelessWidget {
                 ).restoreDefaults();
                 Navigator.pop(context);
               },
-              child: Text('Restore', style: TextStyle(color: Colors.redAccent)),
+              child: const Text(
+                'Restore',
+                style: TextStyle(color: Colors.redAccent),
+              ),
             ),
           ],
         );
@@ -128,102 +131,135 @@ class EditChannelsScreen extends StatelessWidget {
   }
 
   void _showAddEditChannelDialog(BuildContext context, {Channel? channel}) {
-    final nameController = TextEditingController(text: channel?.name);
-    final urlController = TextEditingController(text: channel?.url);
-    final logoController = TextEditingController(text: channel?.logo);
-    final isEditing = channel != null;
-
     showDialog(
       context: context,
-      builder: (context) {
-        return AlertDialog(
-          backgroundColor: Theme.of(context).cardColor,
-          title: Text(
-            isEditing ? 'Edit Channel' : 'Add Channel',
-            style: TextStyle(
-              color: Theme.of(context).textTheme.bodyLarge?.color,
-            ),
-          ),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: nameController,
-                  style: TextStyle(
-                    color: Theme.of(context).textTheme.bodyLarge?.color,
-                  ),
-                  decoration: InputDecoration(
-                    labelText: 'Name',
-                    labelStyle: TextStyle(color: Colors.grey),
-                    enabledBorder: UnderlineInputBorder(
-                      borderSide: BorderSide(color: Colors.grey),
-                    ),
-                  ),
+      builder: (context) => _AddEditChannelDialog(channel: channel),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Add / Edit Channel Dialog – owns its TextEditingControllers
+// ---------------------------------------------------------------------------
+
+class _AddEditChannelDialog extends StatefulWidget {
+  final Channel? channel;
+
+  const _AddEditChannelDialog({this.channel});
+
+  @override
+  State<_AddEditChannelDialog> createState() => _AddEditChannelDialogState();
+}
+
+class _AddEditChannelDialogState extends State<_AddEditChannelDialog> {
+  late final TextEditingController _nameController;
+  late final TextEditingController _urlController;
+  late final TextEditingController _logoController;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameController = TextEditingController(text: widget.channel?.name);
+    _urlController = TextEditingController(text: widget.channel?.url);
+    _logoController = TextEditingController(text: widget.channel?.logo);
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _urlController.dispose();
+    _logoController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isEditing = widget.channel != null;
+    final textColor = Theme.of(context).textTheme.bodyLarge?.color;
+
+    return AlertDialog(
+      backgroundColor: Theme.of(context).cardColor,
+      title: Text(
+        isEditing ? 'Edit Channel' : 'Add Channel',
+        style: TextStyle(color: textColor),
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _nameController,
+              style: TextStyle(color: textColor),
+              decoration: const InputDecoration(
+                labelText: 'Name',
+                labelStyle: TextStyle(color: Colors.grey),
+                enabledBorder: UnderlineInputBorder(
+                  borderSide: BorderSide(color: Colors.grey),
                 ),
-                TextField(
-                  controller: urlController,
-                  style: TextStyle(color: Colors.white),
-                  decoration: InputDecoration(
-                    labelText: 'Stream URL',
-                    labelStyle: TextStyle(color: Colors.grey),
-                    enabledBorder: UnderlineInputBorder(
-                      borderSide: BorderSide(color: Colors.grey),
-                    ),
-                  ),
-                ),
-                TextField(
-                  controller: logoController,
-                  style: TextStyle(color: Colors.white),
-                  decoration: InputDecoration(
-                    labelText: 'Logo URL (Optional)',
-                    labelStyle: TextStyle(color: Colors.grey),
-                    enabledBorder: UnderlineInputBorder(
-                      borderSide: BorderSide(color: Colors.grey),
-                    ),
-                  ),
-                ),
-              ],
+              ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text('Cancel', style: TextStyle(color: Colors.grey)),
+            TextField(
+              controller: _urlController,
+              style: const TextStyle(color: Colors.white),
+              decoration: const InputDecoration(
+                labelText: 'Stream URL',
+                labelStyle: TextStyle(color: Colors.grey),
+                enabledBorder: UnderlineInputBorder(
+                  borderSide: BorderSide(color: Colors.grey),
+                ),
+              ),
             ),
-            TextButton(
-              onPressed: () {
-                if (nameController.text.isNotEmpty &&
-                    urlController.text.isNotEmpty) {
-                  final provider = Provider.of<ChannelProvider>(
-                    context,
-                    listen: false,
-                  );
-                  if (isEditing) {
-                    provider.editChannel(
-                      channel.id,
-                      nameController.text,
-                      urlController.text,
-                      logoController.text.isEmpty ? null : logoController.text,
-                    );
-                  } else {
-                    provider.addChannel(
-                      nameController.text,
-                      urlController.text,
-                      logoController.text.isEmpty ? null : logoController.text,
-                    );
-                  }
-                  Navigator.pop(context);
-                }
-              },
-              child: Text(
-                'Save',
-                style: TextStyle(color: Theme.of(context).primaryColor),
+            TextField(
+              controller: _logoController,
+              style: const TextStyle(color: Colors.white),
+              decoration: const InputDecoration(
+                labelText: 'Logo URL (Optional)',
+                labelStyle: TextStyle(color: Colors.grey),
+                enabledBorder: UnderlineInputBorder(
+                  borderSide: BorderSide(color: Colors.grey),
+                ),
               ),
             ),
           ],
-        );
-      },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
+        ),
+        TextButton(
+          onPressed: () {
+            if (_nameController.text.isNotEmpty &&
+                _urlController.text.isNotEmpty) {
+              final provider = Provider.of<ChannelProvider>(
+                context,
+                listen: false,
+              );
+              final logoText = _logoController.text.trim();
+              if (isEditing) {
+                provider.editChannel(
+                  widget.channel!.id,
+                  _nameController.text,
+                  _urlController.text,
+                  logoText.isEmpty ? null : logoText,
+                );
+              } else {
+                provider.addChannel(
+                  _nameController.text,
+                  _urlController.text,
+                  logoText.isEmpty ? null : logoText,
+                );
+              }
+              Navigator.pop(context);
+            }
+          },
+          child: Text(
+            'Save',
+            style: TextStyle(color: Theme.of(context).primaryColor),
+          ),
+        ),
+      ],
     );
   }
 }

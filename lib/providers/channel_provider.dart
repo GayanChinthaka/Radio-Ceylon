@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/channel.dart';
@@ -10,10 +12,21 @@ import 'package:alarm/alarm.dart';
 
 class ChannelProvider with ChangeNotifier {
   List<Channel> _channels = [];
+  List<Channel> _bookmarkedChannels = [];
   Channel? _currentChannel;
   bool _isInitialized = false;
   bool _isHandlingAlarm = false;
   DateTime? _lastChannelSwitchTime;
+
+  // Cached SharedPreferences instance – initialised once in init()
+  SharedPreferences? _prefs;
+
+  // Reusable UUID generator
+  static const _uuid = Uuid();
+
+  // Subscriptions – cancelled in dispose()
+  StreamSubscription? _playbackSub;
+  StreamSubscription? _alarmSub;
 
   static const String allChannelsKey = 'all_channels';
   static const String bookmarksKey = 'bookmarked_channel_ids';
@@ -22,8 +35,10 @@ class ChannelProvider with ChangeNotifier {
   static const String customChannelsKey = 'custom_channels';
 
   List<Channel> get channels => _channels;
-  List<Channel> get bookmarkedChannels =>
-      _channels.where((c) => c.isBookmarked).toList();
+
+  /// Pre-computed list – rebuilt only when bookmarks change.
+  List<Channel> get bookmarkedChannels => _bookmarkedChannels;
+
   Channel? get currentChannel => _currentChannel;
 
   bool get isPlaying => audioHandler.player.playing;
@@ -35,10 +50,13 @@ class ChannelProvider with ChangeNotifier {
     if (_isInitialized) return;
     _isInitialized = true;
 
+    _prefs = await SharedPreferences.getInstance();
+
     await audioHandler.init();
     await _loadChannels();
+
     // Listen for playback state changes from the system/notification
-    audioHandler.playbackState.listen((state) {
+    _playbackSub = audioHandler.playbackState.listen((state) {
       // If stopped from notification/system (not playing and idle)
       if (!state.playing &&
           state.processingState == AudioProcessingState.idle) {
@@ -56,21 +74,21 @@ class ChannelProvider with ChangeNotifier {
       }
     });
 
-    // Listen for alarms
-    // We add a small delay to avoid "stale" events that sometimes fire on cold start
+    // Listen for alarms.
+    // We add a small delay to avoid "stale" events that sometimes fire on cold start.
     final initTime = DateTime.now();
-    Alarm.ringing.listen((settings) async {
+    _alarmSub = Alarm.ringing.listen((settings) async {
       if (_isHandlingAlarm) return;
 
       // Ignore if event arrives instantly on boot (usually stale)
       if (DateTime.now().difference(initTime).inSeconds < 2) {
-        print("Ignoring stale alarm trigger on startup.");
+        debugPrint('Ignoring stale alarm trigger on startup.');
         return;
       }
 
       _isHandlingAlarm = true;
 
-      print("Alarm ringing! Starting radio...");
+      debugPrint('Alarm ringing! Starting radio...');
       // Stop all alarms immediately
       await Alarm.stopAll();
 
@@ -89,19 +107,27 @@ class ChannelProvider with ChangeNotifier {
     });
   }
 
+  @override
+  void dispose() {
+    _playbackSub?.cancel();
+    _alarmSub?.cancel();
+    audioHandler.disposeHandler();
+    super.dispose();
+  }
+
   Future<void> _loadChannels() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = _prefs!;
 
     final allChannelsJson = prefs.getStringList(allChannelsKey);
 
     if (allChannelsJson != null && allChannelsJson.isNotEmpty) {
       // Load saved channels
-      List<Channel> loadedChannels = [];
+      final List<Channel> loadedChannels = [];
       for (var jsonStr in allChannelsJson) {
         try {
           loadedChannels.add(Channel.fromJson(jsonDecode(jsonStr)));
         } catch (e) {
-          print("Error loading channel: $e");
+          debugPrint('Error loading channel: $e');
         }
       }
       _channels = loadedChannels;
@@ -114,12 +140,14 @@ class ChannelProvider with ChangeNotifier {
       for (var jsonStr in customChannelsJson) {
         try {
           _channels.add(Channel.fromJson(jsonDecode(jsonStr)));
-        } catch (e) {}
+        } catch (e) {
+          debugPrint('Skipping malformed legacy channel: $e');
+        }
       }
       await _saveChannels();
     }
 
-    // Load bookmarks (We keep this separate for easier toggling without saving the whole list every time)
+    // Load bookmarks (kept separate for easier toggling)
     final bookmarkedIds = prefs.getStringList(bookmarksKey) ?? [];
     for (var channel in _channels) {
       if (bookmarkedIds.contains(channel.id)) {
@@ -127,43 +155,44 @@ class ChannelProvider with ChangeNotifier {
       }
     }
 
+    _rebuildBookmarkCache();
     notifyListeners();
   }
 
   Future<void> _saveChannels() async {
-    final prefs = await SharedPreferences.getInstance();
     final jsonList = _channels.map((c) => jsonEncode(c.toJson())).toList();
-    await prefs.setStringList(allChannelsKey, jsonList);
+    await _prefs!.setStringList(allChannelsKey, jsonList);
   }
 
   Future<void> _saveBookmarks() async {
-    final prefs = await SharedPreferences.getInstance();
-    final bookmarkedIds = _channels
-        .where((c) => c.isBookmarked)
-        .map((c) => c.id)
-        .toList();
-    await prefs.setStringList(bookmarksKey, bookmarkedIds);
+    final bookmarkedIds = _bookmarkedChannels.map((c) => c.id).toList();
+    await _prefs!.setStringList(bookmarksKey, bookmarkedIds);
+  }
+
+  void _rebuildBookmarkCache() {
+    _bookmarkedChannels = _channels.where((c) => c.isBookmarked).toList();
   }
 
   void toggleBookmark(String channelId) {
     final index = _channels.indexWhere((c) => c.id == channelId);
     if (index != -1) {
       _channels[index].isBookmarked = !_channels[index].isBookmarked;
+      _rebuildBookmarkCache();
       _saveBookmarks();
       notifyListeners();
     }
   }
 
   void addChannel(String name, String url, String? logoUrl) {
-    var uuid = Uuid();
     final newChannel = Channel(
-      id: uuid.v4(),
+      id: _uuid.v4(),
       name: name,
       url: url,
       logo: logoUrl,
       isCustom: true,
     );
     _channels.add(newChannel);
+    _rebuildBookmarkCache();
     _saveChannels();
     notifyListeners();
   }
@@ -177,6 +206,7 @@ class ChannelProvider with ChangeNotifier {
         url: url,
         logo: logoUrl,
       );
+      _rebuildBookmarkCache();
       _saveChannels();
       notifyListeners();
     }
@@ -187,13 +217,13 @@ class ChannelProvider with ChangeNotifier {
     if (_currentChannel?.id == channelId) {
       stop();
     }
+    _rebuildBookmarkCache();
     _saveChannels();
     notifyListeners();
   }
 
   Future<void> restoreDefaults() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(allChannelsKey);
+    await _prefs!.remove(allChannelsKey);
     await stop();
     await _loadChannels(); // This will reload the initial data
   }
@@ -221,7 +251,7 @@ class ChannelProvider with ChangeNotifier {
       );
       await audioHandler.playStream(channel.url, mediaItem);
     } catch (e) {
-      print("Error in playChannel: $e");
+      debugPrint('Error in playChannel: $e');
     }
   }
 

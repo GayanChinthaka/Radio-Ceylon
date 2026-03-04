@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'package:audio_service/audio_service.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:alarm/alarm.dart';
+import 'package:flutter/foundation.dart';
 
 class MyAudioHandler extends BaseAudioHandler with SeekHandler {
   final AudioPlayer _player = AudioPlayer();
@@ -9,6 +11,9 @@ class MyAudioHandler extends BaseAudioHandler with SeekHandler {
   // Tracks whether a playStream is in progress.
   // If a new request comes in while one is active, the old one is cancelled.
   int _playRequestId = 0;
+
+  // Subscription for the error-logging listener added in init().
+  StreamSubscription<PlaybackEvent>? _errorListenerSub;
 
   MyAudioHandler() {
     _player.playbackEventStream.map(_transformEvent).pipe(playbackState);
@@ -18,12 +23,20 @@ class MyAudioHandler extends BaseAudioHandler with SeekHandler {
     final session = await AudioSession.instance;
     await session.configure(const AudioSessionConfiguration.music());
 
-    _player.playbackEventStream.listen(
+    _errorListenerSub = _player.playbackEventStream.listen(
       (event) {},
       onError: (Object e, StackTrace stackTrace) {
-        print('A stream error occurred: $e');
+        debugPrint('A stream error occurred: $e');
       },
     );
+  }
+
+  /// Cancel subscriptions and release the player. Call this when the app
+  /// is shutting down or the handler is no longer needed.
+  Future<void> disposeHandler() async {
+    await _errorListenerSub?.cancel();
+    _errorListenerSub = null;
+    await _player.dispose();
   }
 
   PlaybackState _transformEvent(PlaybackEvent event) {
@@ -93,7 +106,7 @@ class MyAudioHandler extends BaseAudioHandler with SeekHandler {
     } catch (e) {
       // Only log errors for the active request
       if (myId == _playRequestId) {
-        print("Error loading audio source: $e");
+        debugPrint('Error loading audio source: $e');
       }
     }
   }
