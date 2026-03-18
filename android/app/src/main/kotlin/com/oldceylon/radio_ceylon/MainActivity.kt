@@ -1,4 +1,4 @@
-package com.oldceylon.radio_ceylon
+package com.pokerlanka.radio_ceylon
 
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
