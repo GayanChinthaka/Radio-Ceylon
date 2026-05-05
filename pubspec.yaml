@@ -101,7 +101,6 @@ flutter:
   # see https://flutter.dev/to/font-from-package
 flutter_launcher_icons:
   android: "launcher_icon"
-  ios: true
   image_path: "assets/icon.png"
   min_sdk_api: 21
   adaptive_icon_background: "#000000"

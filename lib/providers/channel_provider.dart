@@ -246,7 +246,6 @@ class ChannelProvider with ChangeNotifier {
       final mediaItem = MediaItem(
         id: channel.id,
         title: channel.name,
-        artist: 'Radio Ceylon',
         artUri: channel.logo != null ? Uri.parse(channel.logo!) : null,
       );
       await audioHandler.playStream(channel.url, mediaItem);
