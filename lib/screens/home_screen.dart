@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../providers/channel_provider.dart';
 import '../models/channel.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -22,9 +23,12 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   late AnimationController _glowController;
   late Animation<double> _glowAnimation;
+  late TabController _tabController;
+
+  static const String _lastTabKey = 'last_tab_index';
 
   /// Cancellable sleep timer – prevents dangling callbacks after dispose.
   Timer? _sleepTimer;
@@ -32,6 +36,16 @@ class _HomeScreenState extends State<HomeScreen>
   @override
   void initState() {
     super.initState();
+
+    _tabController = TabController(length: 2, vsync: this);
+    _loadLastTab();
+
+    _tabController.addListener(() {
+      if (!_tabController.indexIsChanging) {
+        _saveLastTab(_tabController.index);
+      }
+    });
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
       Provider.of<ChannelProvider>(context, listen: false).init();
     });
@@ -46,9 +60,23 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
+  Future<void> _loadLastTab() async {
+    final prefs = await SharedPreferences.getInstance();
+    final index = prefs.getInt(_lastTabKey) ?? 0;
+    if (mounted && index != _tabController.index) {
+      _tabController.animateTo(index);
+    }
+  }
+
+  Future<void> _saveLastTab(int index) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_lastTabKey, index);
+  }
+
   @override
   void dispose() {
     _glowController.dispose();
+    _tabController.dispose();
     _sleepTimer?.cancel();
     super.dispose();
   }
@@ -73,9 +101,7 @@ class _HomeScreenState extends State<HomeScreen>
     final textColor =
         Theme.of(context).textTheme.bodyLarge?.color ?? Colors.white;
 
-    return DefaultTabController(
-      length: 2,
-      child: Scaffold(
+    return Scaffold(
         backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         appBar: AppBar(
           title: const Text(
@@ -181,6 +207,7 @@ class _HomeScreenState extends State<HomeScreen>
             ),
           ],
           bottom: TabBar(
+            controller: _tabController,
             indicatorColor: Theme.of(context).primaryColor,
             labelColor: Theme.of(context).primaryColor,
             unselectedLabelColor: Theme.of(context).disabledColor,
@@ -220,6 +247,7 @@ class _HomeScreenState extends State<HomeScreen>
                         return const Center(child: CircularProgressIndicator());
                       }
                       return TabBarView(
+                        controller: _tabController,
                         children: [
                           _buildChannelGrid(data.all, data.currentId),
                           _buildChannelGrid(data.bookmarked, data.currentId),
@@ -238,7 +266,6 @@ class _HomeScreenState extends State<HomeScreen>
             ),
           ],
         ),
-      ),
     );
   }
 
