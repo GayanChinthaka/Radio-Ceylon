@@ -282,10 +282,12 @@ class _HomeScreenState extends State<HomeScreen>
         ),
       );
     }
+    final width = MediaQuery.of(context).size.width;
+    final columnCount = (width / 180).floor().clamp(2, 6);
     return GridView.builder(
       padding: const EdgeInsets.all(16),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: columnCount,
         crossAxisSpacing: 16,
         mainAxisSpacing: 16,
         childAspectRatio: 0.85,
