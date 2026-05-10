@@ -96,7 +96,6 @@ class _AlarmSetupScreenState extends State<AlarmSetupScreen> {
         title: 'Radio Ceylon Alarm',
         body: 'Wake up to ${_selectedChannel!.name}!',
         stopButton: 'Stop',
-        icon: 'ic_stat_radio',
       ),
       payload: _selectedChannel!.id,
     );

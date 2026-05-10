@@ -18,7 +18,7 @@ Future<void> main() async {
       androidNotificationChannelName: 'Radio Playback',
       androidNotificationOngoing: true,
       androidStopForegroundOnPause: true,
-      androidNotificationIcon: 'drawable/ic_stat_radio',
+      androidNotificationIcon: 'mipmap/ic_launcher',
     ),
   );
 
