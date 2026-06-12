@@ -1,14 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'donate_screen.dart';
 
 class AboutScreen extends StatelessWidget {
   const AboutScreen({super.key});
-
-  Future<void> _launchUrl(String url) async {
-    if (!await launchUrl(Uri.parse(url))) {
-      throw Exception('Could not launch $url');
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -81,24 +75,34 @@ class AboutScreen extends StatelessWidget {
             ),
             const SizedBox(height: 16),
             ElevatedButton.icon(
-              onPressed: () =>
-                  _launchUrl('https://www.buymeacoffee.com/gayanchinthaka'),
-              icon: const Icon(Icons.coffee, color: Colors.black),
-              label: const Text(
-                'Buy me a coffee',
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const DonateScreen(),
+                ),
+              ),
+              icon: Icon(Icons.favorite_outline,
+                  color: Theme.of(context).primaryColor),
+              label: Text(
+                'Donate / Support',
                 style: TextStyle(
-                  color: Colors.black,
+                  color: Theme.of(context).primaryColor,
                   fontWeight: FontWeight.bold,
                 ),
               ),
               style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.amber,
+                backgroundColor:
+                    Theme.of(context).primaryColor.withValues(alpha: 0.1),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 32,
                   vertical: 16,
                 ),
+                elevation: 0,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(30),
+                  side: BorderSide(
+                    color: Theme.of(context).primaryColor.withValues(alpha: 0.4),
+                  ),
                 ),
               ),
             ),

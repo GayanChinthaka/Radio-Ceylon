@@ -10,6 +10,7 @@ import 'edit_channels_screen.dart';
 import 'settings_screen.dart';
 import 'about_screen.dart';
 import 'alarm_setup_screen.dart';
+import 'donate_screen.dart';
 
 // ---------------------------------------------------------------------------
 // Home Screen
@@ -138,6 +139,13 @@ class _HomeScreenState extends State<HomeScreen>
                       builder: (context) => const AlarmSetupScreen(),
                     ),
                   );
+                } else if (value == 'donate') {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => const DonateScreen(),
+                    ),
+                  );
                 } else if (value == 'about') {
                   Navigator.push(
                     context,
@@ -189,6 +197,16 @@ class _HomeScreenState extends State<HomeScreen>
                         Icon(Icons.settings, color: textColor, size: 20),
                         const SizedBox(width: 10),
                         Text('Settings', style: TextStyle(color: textColor)),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem<String>(
+                    value: 'donate',
+                    child: Row(
+                      children: [
+                        Icon(Icons.favorite_outline, color: textColor, size: 20),
+                        const SizedBox(width: 10),
+                        Text('Donate', style: TextStyle(color: textColor)),
                       ],
                     ),
                   ),
