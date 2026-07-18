@@ -132,7 +132,7 @@ final List<Channel> initialChannels = [
           "https://res.cloudinary.com/dgly8b9lq/image/upload/v1741874265/fm_radio/lakhada_logo.jpg"),
   Channel(
       id: "shree",
-      name: "ශ්රී FM",
+      name: "ශ්‍රී FM",
       url: "http://207.148.74.192:7860/stream2.mp3", // Removed proxy part as it's Flutter now
       logo:
           "https://res.cloudinary.com/dgly8b9lq/image/upload/v1741874322/fm_radio/shree_logo.jpg"),
@@ -154,4 +154,10 @@ final List<Channel> initialChannels = [
       url: "https://radio.lotustechnologieslk.net:2020/stream/hirufmgarden",
       logo:
           "https://res.cloudinary.com/dgly8b9lq/image/upload/v1741874559/fm_radio/hiru_logo.jpg"),
+  Channel(
+      id: "buddhistradio",
+      name: "බෞද්ධයා ගුවන්විදුලිය",
+      url: "http://uk14freenew.listen2myradio.com:20718/;",
+      logo:
+          "https://thebuddhistradio.radio12345.com/users.img/2789622/1746455781/icon_thumb_80_1746455781.jpg"),
 ];
