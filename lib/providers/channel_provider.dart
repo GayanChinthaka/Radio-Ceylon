@@ -9,6 +9,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:uuid/uuid.dart';
 import 'package:alarm/alarm.dart';
+import 'remote_control_provider.dart';
 
 class ChannelProvider with ChangeNotifier {
   List<Channel> _channels = [];
@@ -20,6 +21,9 @@ class ChannelProvider with ChangeNotifier {
 
   // Cached SharedPreferences instance – initialised once in init()
   SharedPreferences? _prefs;
+
+  // Set via attachRemoteControl() once both providers exist (see main.dart).
+  RemoteControlProvider? _remote;
 
   // Reusable UUID generator
   static const _uuid = Uuid();
@@ -34,17 +38,78 @@ class ChannelProvider with ChangeNotifier {
   // Backwards compatibility for the custom channels key, will be migrated
   static const String customChannelsKey = 'custom_channels';
 
-  List<Channel> get channels => _channels;
+  /// True while this device is paired as a controller and actively
+  /// mirroring another device's playback instead of playing locally.
+  bool get isRemoteControlling =>
+      _remote != null &&
+      _remote!.role == RemoteRole.controller &&
+      _remote!.isPeerConnected;
+
+  List<Channel> get channels =>
+      isRemoteControlling ? _remote!.remoteChannels : _channels;
 
   /// Pre-computed list – rebuilt only when bookmarks change.
-  List<Channel> get bookmarkedChannels => _bookmarkedChannels;
+  List<Channel> get bookmarkedChannels => isRemoteControlling
+      ? _remote!.remoteChannels.where((c) => c.isBookmarked).toList()
+      : _bookmarkedChannels;
 
-  Channel? get currentChannel => _currentChannel;
+  Channel? get currentChannel =>
+      isRemoteControlling ? _remote!.remoteCurrentChannel : _currentChannel;
 
-  bool get isPlaying => audioHandler.player.playing;
-  Stream<PlayerState> get playerStateStream =>
-      audioHandler.player.playerStateStream;
-  Stream<double> get volumeStream => audioHandler.player.volumeStream;
+  bool get isPlaying =>
+      isRemoteControlling ? _remote!.remoteIsPlaying : audioHandler.player.playing;
+  Stream<PlayerState> get playerStateStream => isRemoteControlling
+      ? _remote!.remotePlayerStateStream
+      : audioHandler.player.playerStateStream;
+  Stream<double> get volumeStream => isRemoteControlling
+      ? _remote!.remoteVolumeStream
+      : audioHandler.player.volumeStream;
+
+  /// Wires this provider to remote-control state. Called once from main.dart
+  /// after both providers are constructed.
+  void attachRemoteControl(RemoteControlProvider remote) {
+    _remote = remote;
+    remote.onHostCommand = _handleRemoteCommand;
+    remote.onHostPeerConnected = _maybeBroadcastSync;
+    remote.addListener(notifyListeners);
+  }
+
+  void _handleRemoteCommand(Map<String, dynamic> cmd) {
+    switch (cmd['action']) {
+      case 'play':
+        final channelId = cmd['channelId'] as String?;
+        Channel? channel;
+        for (final c in _channels) {
+          if (c.id == channelId) {
+            channel = c;
+            break;
+          }
+        }
+        if (channel != null) playChannel(channel);
+        break;
+      case 'stop':
+        stop();
+        break;
+      case 'setVolume':
+        final value = (cmd['value'] as num?)?.toDouble();
+        if (value != null) setVolume(value);
+        break;
+    }
+  }
+
+  /// Pushes a full state snapshot to a connected controller. No-ops unless
+  /// this device is hosting with a controller actually attached.
+  void _maybeBroadcastSync() {
+    final remote = _remote;
+    if (remote == null || remote.role != RemoteRole.host) return;
+    remote.broadcastSync({
+      'channels': _channels.map((c) => c.toJson()).toList(),
+      'currentChannelId': _currentChannel?.id,
+      'isPlaying': audioHandler.player.playing,
+      'processingState': audioHandler.player.processingState.name,
+      'volume': audioHandler.player.volume,
+    });
+  }
 
   Future<void> init() async {
     if (_isInitialized) return;
@@ -72,6 +137,7 @@ class ChannelProvider with ChangeNotifier {
           notifyListeners();
         }
       }
+      _maybeBroadcastSync();
     });
 
     // Listen for alarms.
@@ -180,6 +246,7 @@ class ChannelProvider with ChangeNotifier {
       _rebuildBookmarkCache();
       _saveBookmarks();
       notifyListeners();
+      _maybeBroadcastSync();
     }
   }
 
@@ -195,6 +262,7 @@ class ChannelProvider with ChangeNotifier {
     _rebuildBookmarkCache();
     _saveChannels();
     notifyListeners();
+    _maybeBroadcastSync();
   }
 
   void editChannel(String id, String name, String url, String? logoUrl) {
@@ -209,6 +277,7 @@ class ChannelProvider with ChangeNotifier {
       _rebuildBookmarkCache();
       _saveChannels();
       notifyListeners();
+      _maybeBroadcastSync();
     }
   }
 
@@ -220,15 +289,25 @@ class ChannelProvider with ChangeNotifier {
     _rebuildBookmarkCache();
     _saveChannels();
     notifyListeners();
+    _maybeBroadcastSync();
   }
 
   Future<void> restoreDefaults() async {
     await _prefs!.remove(allChannelsKey);
     await stop();
     await _loadChannels(); // This will reload the initial data
+    _maybeBroadcastSync();
   }
 
   Future<void> playChannel(Channel channel) async {
+    if (isRemoteControlling) {
+      if (currentChannel?.id == channel.id && isPlaying) {
+        _remote!.sendStopCommand();
+      } else {
+        _remote!.sendPlayCommand(channel.id);
+      }
+      return;
+    }
     try {
       if (_currentChannel?.id == channel.id && isPlaying) {
         // If clicking the currently playing channel, stop it
@@ -242,6 +321,7 @@ class ChannelProvider with ChangeNotifier {
       // Update UI immediately to the new channel
       _currentChannel = channel;
       notifyListeners();
+      _maybeBroadcastSync();
 
       final mediaItem = MediaItem(
         id: channel.id,
@@ -249,18 +329,29 @@ class ChannelProvider with ChangeNotifier {
         artUri: channel.logo != null ? Uri.parse(channel.logo!) : null,
       );
       await audioHandler.playStream(channel.url, mediaItem);
+      _maybeBroadcastSync();
     } catch (e) {
       debugPrint('Error in playChannel: $e');
     }
   }
 
   Future<void> stop() async {
+    if (isRemoteControlling) {
+      _remote!.sendStopCommand();
+      return;
+    }
     await audioHandler.stop();
     _currentChannel = null;
     notifyListeners();
+    _maybeBroadcastSync();
   }
 
   Future<void> setVolume(double volume) async {
+    if (isRemoteControlling) {
+      _remote!.sendVolumeCommand(volume);
+      return;
+    }
     await audioHandler.setVolume(volume);
+    _maybeBroadcastSync();
   }
 }

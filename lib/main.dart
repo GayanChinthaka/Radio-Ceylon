@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:audio_service/audio_service.dart';
 import 'providers/channel_provider.dart';
+import 'providers/remote_control_provider.dart';
 import 'providers/theme_provider.dart';
 import 'screens/home_screen.dart';
 import 'services/audio_handler.dart';
@@ -24,10 +25,15 @@ Future<void> main() async {
 
   await Alarm.init();
 
+  final channelProvider = ChannelProvider();
+  final remoteControlProvider = RemoteControlProvider();
+  channelProvider.attachRemoteControl(remoteControlProvider);
+
   runApp(
     MultiProvider(
       providers: [
-        ChangeNotifierProvider(create: (_) => ChannelProvider()),
+        ChangeNotifierProvider.value(value: channelProvider),
+        ChangeNotifierProvider.value(value: remoteControlProvider),
         ChangeNotifierProvider(create: (_) => ThemeProvider()),
       ],
       child: const RadioApp(),

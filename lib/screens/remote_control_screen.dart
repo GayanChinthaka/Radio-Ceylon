@@ -1,0 +1,475 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
+
+import '../providers/remote_control_provider.dart';
+
+enum _ScreenMode { choice, controllerEntry }
+
+class RemoteControlScreen extends StatefulWidget {
+  const RemoteControlScreen({super.key});
+
+  @override
+  State<RemoteControlScreen> createState() => _RemoteControlScreenState();
+}
+
+class _RemoteControlScreenState extends State<RemoteControlScreen> {
+  _ScreenMode _mode = _ScreenMode.choice;
+  final _codeController = TextEditingController();
+
+  @override
+  void dispose() {
+    _codeController.dispose();
+    super.dispose();
+  }
+
+  void _showMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          margin: const EdgeInsets.all(16),
+        ),
+      );
+  }
+
+  Future<void> _startHosting() async {
+    final remote = context.read<RemoteControlProvider>();
+    await remote.startHosting();
+    if (remote.lastError != null) _showMessage(remote.lastError!);
+  }
+
+  Future<void> _connect() async {
+    final code = _codeController.text.trim();
+    if (code.length != 6) {
+      _showMessage('Enter the 6-digit code shown on the other device.');
+      return;
+    }
+    final remote = context.read<RemoteControlProvider>();
+    final result = await remote.connectWithCode(code);
+    if (!result.success && remote.lastError != null) {
+      _showMessage(remote.lastError!);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      appBar: AppBar(
+        title: const Text(
+          'Remote Control',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        elevation: 0,
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      ),
+      body: Consumer<RemoteControlProvider>(
+        builder: (context, remote, _) => switch (remote.role) {
+          RemoteRole.host => _HostView(remote: remote),
+          RemoteRole.controller => _ControllerConnectedView(remote: remote),
+          RemoteRole.none => _mode == _ScreenMode.controllerEntry
+              ? _ControllerEntryView(
+                  controller: _codeController,
+                  isBusy: remote.isBusy,
+                  onConnect: _connect,
+                  onBack: () => setState(() => _mode = _ScreenMode.choice),
+                )
+              : _ChoiceView(
+                  isBusy: remote.isBusy,
+                  onHost: _startHosting,
+                  onControl: () =>
+                      setState(() => _mode = _ScreenMode.controllerEntry),
+                ),
+        },
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Role choice
+// ---------------------------------------------------------------------------
+
+class _ChoiceView extends StatelessWidget {
+  final bool isBusy;
+  final VoidCallback onHost;
+  final VoidCallback onControl;
+
+  const _ChoiceView({
+    required this.isBusy,
+    required this.onHost,
+    required this.onControl,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'Control Radio Ceylon on another phone over the same Wi-Fi network — no internet required.',
+            style: TextStyle(
+              color: Theme.of(context).disabledColor,
+              fontSize: 14,
+              height: 1.5,
+            ),
+          ),
+          const SizedBox(height: 28),
+          _RoleCard(
+            icon: Icons.speaker,
+            title: 'Make This Device the Remote',
+            subtitle:
+                'Show a 6-digit code so another phone can control playback here.',
+            onTap: isBusy ? null : onHost,
+            trailing: isBusy
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : null,
+          ),
+          const SizedBox(height: 16),
+          _RoleCard(
+            icon: Icons.settings_remote,
+            title: 'Control Another Device',
+            subtitle: 'Enter the 6-digit code shown on the other phone.',
+            onTap: isBusy ? null : onControl,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RoleCard extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback? onTap;
+  final Widget? trailing;
+
+  const _RoleCard({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+    this.trailing,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final primaryColor = Theme.of(context).primaryColor;
+    return Material(
+      color: Theme.of(context).cardColor,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: primaryColor.withValues(alpha: 0.3)),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  color: primaryColor.withValues(alpha: 0.15),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(icon, color: primaryColor),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                        color: Theme.of(context).textTheme.bodyLarge?.color,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Theme.of(context).disabledColor,
+                        height: 1.4,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              trailing ??
+                  Icon(Icons.chevron_right, color: Theme.of(context).disabledColor),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Host role
+// ---------------------------------------------------------------------------
+
+class _HostView extends StatelessWidget {
+  final RemoteControlProvider remote;
+
+  const _HostView({required this.remote});
+
+  @override
+  Widget build(BuildContext context) {
+    final code = remote.pairingCode ?? '';
+    final formattedCode =
+        code.length == 6 ? '${code.substring(0, 3)} ${code.substring(3)}' : '······';
+    final connected = remote.isPeerConnected;
+    final primaryColor = Theme.of(context).primaryColor;
+
+    return Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        children: [
+          const SizedBox(height: 12),
+          Text(
+            'Enter this code on the other phone',
+            style: TextStyle(color: Theme.of(context).disabledColor, fontSize: 14),
+          ),
+          const SizedBox(height: 20),
+          GestureDetector(
+            onTap: () {
+              Clipboard.setData(ClipboardData(text: code));
+              ScaffoldMessenger.of(context)
+                ..clearSnackBars()
+                ..showSnackBar(
+                  SnackBar(
+                    content: const Text('Code copied'),
+                    behavior: SnackBarBehavior.floating,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    margin: const EdgeInsets.all(16),
+                  ),
+                );
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 18),
+              decoration: BoxDecoration(
+                color: Theme.of(context).cardColor,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: primaryColor.withValues(alpha: 0.4),
+                  width: 1.5,
+                ),
+              ),
+              child: Text(
+                formattedCode,
+                style: TextStyle(
+                  fontSize: 40,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 4,
+                  color: primaryColor,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 28),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                connected ? Icons.link : Icons.hourglass_empty,
+                size: 18,
+                color: connected ? Colors.greenAccent : Theme.of(context).disabledColor,
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  connected
+                      ? 'Connected to ${remote.peerDeviceName ?? "a device"}'
+                      : 'Waiting for a device to connect…',
+                  style: TextStyle(
+                    color: connected
+                        ? Colors.greenAccent
+                        : Theme.of(context).disabledColor,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ],
+          ),
+          const Spacer(),
+          if (connected) ...[
+            OutlinedButton.icon(
+              onPressed: remote.refreshCode,
+              icon: const Icon(Icons.link_off),
+              label: const Text('Unpair'),
+              style: OutlinedButton.styleFrom(minimumSize: const Size(double.infinity, 50)),
+            ),
+            const SizedBox(height: 12),
+          ],
+          OutlinedButton.icon(
+            onPressed: remote.refreshCode,
+            icon: const Icon(Icons.refresh),
+            label: const Text('Refresh Code'),
+            style: OutlinedButton.styleFrom(minimumSize: const Size(double.infinity, 50)),
+          ),
+          const SizedBox(height: 12),
+          ElevatedButton.icon(
+            onPressed: remote.stopHosting,
+            icon: const Icon(Icons.stop_circle_outlined),
+            label: const Text('Stop Hosting'),
+            style: ElevatedButton.styleFrom(minimumSize: const Size(double.infinity, 50)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Controller role — code entry
+// ---------------------------------------------------------------------------
+
+class _ControllerEntryView extends StatelessWidget {
+  final TextEditingController controller;
+  final bool isBusy;
+  final VoidCallback onConnect;
+  final VoidCallback onBack;
+
+  const _ControllerEntryView({
+    required this.controller,
+    required this.isBusy,
+    required this.onConnect,
+    required this.onBack,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextButton.icon(
+            onPressed: isBusy ? null : onBack,
+            icon: const Icon(Icons.arrow_back, size: 18),
+            label: const Text('Back'),
+            style: TextButton.styleFrom(
+              alignment: Alignment.centerLeft,
+              padding: EdgeInsets.zero,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'Enter the 6-digit code shown on the other phone. Both phones must be on the same Wi-Fi network.',
+            style: TextStyle(
+              color: Theme.of(context).disabledColor,
+              fontSize: 14,
+              height: 1.5,
+            ),
+          ),
+          const SizedBox(height: 24),
+          TextField(
+            controller: controller,
+            enabled: !isBusy,
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            textAlign: TextAlign.center,
+            maxLength: 6,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold, letterSpacing: 8),
+            decoration: InputDecoration(
+              counterText: '',
+              hintText: '000000',
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+            ),
+            onSubmitted: (_) => isBusy ? null : onConnect(),
+          ),
+          const SizedBox(height: 24),
+          ElevatedButton.icon(
+            onPressed: isBusy ? null : onConnect,
+            icon: isBusy
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
+                  )
+                : const Icon(Icons.link, color: Colors.black),
+            label: Text(
+              isBusy ? 'Connecting…' : 'Connect',
+              style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
+            ),
+            style: ElevatedButton.styleFrom(
+              minimumSize: const Size(double.infinity, 52),
+              backgroundColor: Theme.of(context).primaryColor,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Controller role — connected
+// ---------------------------------------------------------------------------
+
+class _ControllerConnectedView extends StatelessWidget {
+  final RemoteControlProvider remote;
+
+  const _ControllerConnectedView({required this.remote});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        children: [
+          const SizedBox(height: 40),
+          Icon(Icons.cast_connected, size: 64, color: Theme.of(context).primaryColor),
+          const SizedBox(height: 20),
+          Text(
+            'Connected to ${remote.peerDeviceName ?? "the other device"}',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+              color: Theme.of(context).textTheme.bodyLarge?.color,
+            ),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Play, pause, stop and switch channels here — audio plays on the other device.',
+            style: TextStyle(color: Theme.of(context).disabledColor, fontSize: 13),
+            textAlign: TextAlign.center,
+          ),
+          const Spacer(),
+          OutlinedButton.icon(
+            onPressed: remote.disconnectController,
+            icon: const Icon(Icons.link_off),
+            label: const Text('Disconnect'),
+            style: OutlinedButton.styleFrom(minimumSize: const Size(double.infinity, 50)),
+          ),
+        ],
+      ),
+    );
+  }
+}

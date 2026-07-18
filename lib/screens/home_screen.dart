@@ -6,11 +6,13 @@ import '../providers/channel_provider.dart';
 import '../models/channel.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:just_audio/just_audio.dart';
+import '../providers/remote_control_provider.dart';
 import 'edit_channels_screen.dart';
 import 'settings_screen.dart';
 import 'about_screen.dart';
 import 'alarm_setup_screen.dart';
 import 'donate_screen.dart';
+import 'remote_control_screen.dart';
 
 // ---------------------------------------------------------------------------
 // Home Screen
@@ -105,9 +107,34 @@ class _HomeScreenState extends State<HomeScreen>
     return Scaffold(
         backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         appBar: AppBar(
-          title: const Text(
-            'Radio Ceylon',
-            style: TextStyle(fontWeight: FontWeight.bold),
+          title: Consumer<RemoteControlProvider>(
+            builder: (context, remote, _) {
+              String? subtitle;
+              if (remote.role == RemoteRole.controller && remote.isPeerConnected) {
+                subtitle = 'Controlling ${remote.peerDeviceName ?? "remote device"}';
+              } else if (remote.role == RemoteRole.host && remote.isPeerConnected) {
+                subtitle = '${remote.peerDeviceName ?? "A device"} connected';
+              }
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Radio Ceylon',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  if (subtitle != null)
+                    Text(
+                      subtitle,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.normal,
+                        color: Theme.of(context).primaryColor,
+                      ),
+                    ),
+                ],
+              );
+            },
           ),
           backgroundColor: Theme.of(context).scaffoldBackgroundColor,
           elevation: 0,
@@ -121,6 +148,13 @@ class _HomeScreenState extends State<HomeScreen>
                     context,
                     MaterialPageRoute(
                       builder: (context) => const EditChannelsScreen(),
+                    ),
+                  );
+                } else if (value == 'remote') {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => const RemoteControlScreen(),
                     ),
                   );
                 } else if (value == 'settings') {
@@ -156,17 +190,32 @@ class _HomeScreenState extends State<HomeScreen>
                 }
               },
               itemBuilder: (BuildContext context) {
+                final isRemoteControlling = Provider.of<ChannelProvider>(
+                  context,
+                  listen: false,
+                ).isRemoteControlling;
                 return [
+                  if (!isRemoteControlling)
+                    PopupMenuItem<String>(
+                      value: 'edit',
+                      child: Row(
+                        children: [
+                          Icon(Icons.edit, color: textColor, size: 20),
+                          const SizedBox(width: 10),
+                          Text(
+                            'Edit Channels',
+                            style: TextStyle(color: textColor),
+                          ),
+                        ],
+                      ),
+                    ),
                   PopupMenuItem<String>(
-                    value: 'edit',
+                    value: 'remote',
                     child: Row(
                       children: [
-                        Icon(Icons.edit, color: textColor, size: 20),
+                        Icon(Icons.settings_remote, color: textColor, size: 20),
                         const SizedBox(width: 10),
-                        Text(
-                          'Edit Channels',
-                          style: TextStyle(color: textColor),
-                        ),
+                        Text('Remote Control', style: TextStyle(color: textColor)),
                       ],
                     ),
                   ),
@@ -626,18 +675,19 @@ class _ChannelCard extends StatelessWidget {
                 ],
               ),
             ),
-            Positioned(
-              top: 8,
-              right: 8,
-              child: IconButton(
-                icon: Icon(
-                  channel.isBookmarked ? Icons.favorite : Icons.favorite_border,
-                  color: channel.isBookmarked ? Colors.redAccent : Colors.grey,
-                  size: 22,
+            if (!provider.isRemoteControlling)
+              Positioned(
+                top: 8,
+                right: 8,
+                child: IconButton(
+                  icon: Icon(
+                    channel.isBookmarked ? Icons.favorite : Icons.favorite_border,
+                    color: channel.isBookmarked ? Colors.redAccent : Colors.grey,
+                    size: 22,
+                  ),
+                  onPressed: () => provider.toggleBookmark(channel.id),
                 ),
-                onPressed: () => provider.toggleBookmark(channel.id),
               ),
-            ),
           ],
         ),
       ),
