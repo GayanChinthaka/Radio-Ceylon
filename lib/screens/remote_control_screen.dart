@@ -69,22 +69,33 @@ class _RemoteControlScreenState extends State<RemoteControlScreen> {
         backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       ),
       body: Consumer<RemoteControlProvider>(
-        builder: (context, remote, _) => switch (remote.role) {
-          RemoteRole.host => _HostView(remote: remote),
-          RemoteRole.controller => _ControllerConnectedView(remote: remote),
-          RemoteRole.none => _mode == _ScreenMode.controllerEntry
-              ? _ControllerEntryView(
-                  controller: _codeController,
-                  isBusy: remote.isBusy,
-                  onConnect: _connect,
-                  onBack: () => setState(() => _mode = _ScreenMode.choice),
-                )
-              : _ChoiceView(
-                  isBusy: remote.isBusy,
-                  onHost: _startHosting,
-                  onControl: () =>
-                      setState(() => _mode = _ScreenMode.controllerEntry),
-                ),
+        builder: (context, remote, _) {
+          if (remote.role == RemoteRole.host) {
+            return _HostView(remote: remote);
+          }
+          if (remote.role == RemoteRole.controller) {
+            return _ControllerConnectedView(remote: remote);
+          }
+          if (_mode == _ScreenMode.controllerEntry) {
+            return _ControllerEntryView(
+              controller: _codeController,
+              isBusy: remote.isBusy,
+              onConnect: _connect,
+              onBack: () => setState(() => _mode = _ScreenMode.choice),
+            );
+          }
+          if (remote.savedHostNameHint != null) {
+            return _SavedControllerView(
+              remote: remote,
+              onEnterDifferentCode: () =>
+                  setState(() => _mode = _ScreenMode.controllerEntry),
+            );
+          }
+          return _ChoiceView(
+            isBusy: remote.isBusy,
+            onHost: _startHosting,
+            onControl: () => setState(() => _mode = _ScreenMode.controllerEntry),
+          );
         },
       ),
     );
@@ -240,7 +251,26 @@ class _HostView extends StatelessWidget {
     final formattedCode =
         code.length == 6 ? '${code.substring(0, 3)} ${code.substring(3)}' : '······';
     final connected = remote.isPeerConnected;
+    final hasTrust = remote.hasTrustedPeer;
     final primaryColor = Theme.of(context).primaryColor;
+
+    final String statusText;
+    final Color statusColor;
+    final IconData statusIcon;
+    if (connected) {
+      statusText = 'Connected to ${remote.peerDeviceName ?? "a device"}';
+      statusColor = Colors.greenAccent;
+      statusIcon = Icons.link;
+    } else if (hasTrust) {
+      statusText =
+          'Waiting for ${remote.trustedPeerNameHint ?? "the paired device"} to reconnect…';
+      statusColor = primaryColor;
+      statusIcon = Icons.sync;
+    } else {
+      statusText = 'Waiting for a device to connect…';
+      statusColor = Theme.of(context).disabledColor;
+      statusIcon = Icons.hourglass_empty;
+    }
 
     return Padding(
       padding: const EdgeInsets.all(24),
@@ -293,34 +323,23 @@ class _HostView extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(
-                connected ? Icons.link : Icons.hourglass_empty,
-                size: 18,
-                color: connected ? Colors.greenAccent : Theme.of(context).disabledColor,
-              ),
+              Icon(statusIcon, size: 18, color: statusColor),
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
-                  connected
-                      ? 'Connected to ${remote.peerDeviceName ?? "a device"}'
-                      : 'Waiting for a device to connect…',
-                  style: TextStyle(
-                    color: connected
-                        ? Colors.greenAccent
-                        : Theme.of(context).disabledColor,
-                    fontWeight: FontWeight.w600,
-                  ),
+                  statusText,
+                  style: TextStyle(color: statusColor, fontWeight: FontWeight.w600),
                   textAlign: TextAlign.center,
                 ),
               ),
             ],
           ),
           const Spacer(),
-          if (connected) ...[
+          if (hasTrust) ...[
             OutlinedButton.icon(
-              onPressed: remote.refreshCode,
+              onPressed: remote.forgetPairedDevice,
               icon: const Icon(Icons.link_off),
-              label: const Text('Unpair'),
+              label: const Text('Forget Paired Device'),
               style: OutlinedButton.styleFrom(minimumSize: const Size(double.infinity, 50)),
             ),
             const SizedBox(height: 12),
@@ -464,10 +483,97 @@ class _ControllerConnectedView extends StatelessWidget {
           const Spacer(),
           OutlinedButton.icon(
             onPressed: remote.disconnectController,
-            icon: const Icon(Icons.link_off),
+            icon: const Icon(Icons.pause_circle_outline),
             label: const Text('Disconnect'),
             style: OutlinedButton.styleFrom(minimumSize: const Size(double.infinity, 50)),
           ),
+          const SizedBox(height: 12),
+          TextButton.icon(
+            onPressed: remote.forgetThisDevice,
+            icon: const Icon(Icons.link_off, size: 18),
+            label: const Text('Forget This Device'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Controller role — saved pairing, reconnecting or unreachable
+// ---------------------------------------------------------------------------
+
+class _SavedControllerView extends StatelessWidget {
+  final RemoteControlProvider remote;
+  final VoidCallback onEnterDifferentCode;
+
+  const _SavedControllerView({
+    required this.remote,
+    required this.onEnterDifferentCode,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final reconnecting = remote.isAutoReconnecting;
+    final hostName = remote.savedHostNameHint ?? 'the other device';
+
+    return Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        children: [
+          const SizedBox(height: 60),
+          Icon(
+            reconnecting ? Icons.sync : Icons.link_off,
+            size: 64,
+            color: reconnecting
+                ? Theme.of(context).primaryColor
+                : Theme.of(context).disabledColor,
+          ),
+          const SizedBox(height: 20),
+          Text(
+            reconnecting ? 'Reconnecting to $hostName…' : "Couldn't reach $hostName",
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+              color: Theme.of(context).textTheme.bodyLarge?.color,
+            ),
+            textAlign: TextAlign.center,
+          ),
+          if (!reconnecting) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Make sure both phones are on the same Wi-Fi network.',
+              style: TextStyle(color: Theme.of(context).disabledColor, fontSize: 13),
+              textAlign: TextAlign.center,
+            ),
+          ],
+          const Spacer(),
+          if (!reconnecting) ...[
+            ElevatedButton.icon(
+              onPressed: remote.retryReconnect,
+              icon: const Icon(Icons.refresh, color: Colors.black),
+              label: const Text(
+                'Retry',
+                style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
+              ),
+              style: ElevatedButton.styleFrom(
+                minimumSize: const Size(double.infinity, 52),
+                backgroundColor: Theme.of(context).primaryColor,
+              ),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: remote.forgetThisDevice,
+              icon: const Icon(Icons.link_off),
+              label: const Text('Forget This Device'),
+              style: OutlinedButton.styleFrom(minimumSize: const Size(double.infinity, 50)),
+            ),
+            const SizedBox(height: 12),
+            TextButton(
+              onPressed: onEnterDifferentCode,
+              child: const Text('Enter a different code'),
+            ),
+          ],
         ],
       ),
     );

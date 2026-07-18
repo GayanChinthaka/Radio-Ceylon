@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -28,6 +30,10 @@ Future<void> main() async {
   final channelProvider = ChannelProvider();
   final remoteControlProvider = RemoteControlProvider();
   channelProvider.attachRemoteControl(remoteControlProvider);
+
+  // Silently resumes a previous pairing (host or controller) in the
+  // background — must not block first frame, so it's fire-and-forget.
+  unawaited(remoteControlProvider.restoreSession());
 
   runApp(
     MultiProvider(

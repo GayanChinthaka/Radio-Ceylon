@@ -4,15 +4,23 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:uuid/uuid.dart';
 
 /// Raw networking for LAN pairing between two instances of the app.
 ///
 /// Discovery is a small custom UDP broadcast handshake (no NSD/mDNS plugin,
 /// so no extra Android runtime permission is required beyond INTERNET).
 /// The actual command/state channel is a plain WebSocket.
+///
+/// Two credentials can authenticate a connection: the ephemeral 6-digit
+/// [_currentCode] a human types once, or a long-lived [_trustedToken] minted
+/// the first time a code-based pairing succeeds — used for silent
+/// reconnects after an app restart. Callers (RemoteControlProvider) own
+/// persisting the token; this class only validates/issues it.
 class RemoteControlService {
   static const int discoveryPort = 47530;
   static const int controlPort = 47531;
+  static const _uuid = Uuid();
 
   // --- Host-side state ---------------------------------------------------
   RawDatagramSocket? _hostDiscoverySocket;
@@ -20,6 +28,7 @@ class RemoteControlService {
   WebSocket? _hostSocket;
   StreamSubscription? _hostSocketSub;
   String? _currentCode;
+  String? _trustedToken;
   String? _peerDeviceName;
   String _localDeviceName = 'This device';
 
@@ -46,6 +55,7 @@ class RemoteControlService {
   bool get isPeerConnected => _hostSocket != null;
   bool get isConnectedToHost => _controllerSocket != null;
   String? get currentCode => _currentCode;
+  String? get trustedToken => _trustedToken;
   String? get peerDeviceName => _peerDeviceName;
 
   String _generateCode() {
@@ -53,13 +63,19 @@ class RemoteControlService {
     return (100000 + rand.nextInt(900000)).toString();
   }
 
+  String _generateToken() => _uuid.v4();
+
   // -------------------------------------------------------------------------
   // Host role
   // -------------------------------------------------------------------------
 
-  Future<String> startHosting({required String deviceName}) async {
+  Future<String> startHosting({
+    required String deviceName,
+    String? restoredTrustedToken,
+  }) async {
     _localDeviceName = deviceName;
     _currentCode = _generateCode();
+    _trustedToken = restoredTrustedToken;
 
     _httpServer = await HttpServer.bind(InternetAddress.anyIPv4, controlPort);
     _httpServer!.listen((request) async {
@@ -91,7 +107,13 @@ class RemoteControlService {
     try {
       final msg = jsonDecode(utf8.decode(datagram.data)) as Map<String, dynamic>;
       if (msg['type'] != 'discover') return;
-      if (msg['code'] != _currentCode) return;
+
+      final byCode = msg['code'] != null && msg['code'] == _currentCode;
+      final byToken = !byCode &&
+          msg['token'] != null &&
+          _trustedToken != null &&
+          msg['token'] == _trustedToken;
+      if (!byCode && !byToken) return;
 
       final reply = _hostSocket != null
           ? {'type': 'discover_busy'}
@@ -167,16 +189,37 @@ class RemoteControlService {
           socket.close();
           return;
         }
-        if (msg['code'] == _currentCode) {
+        final presentedToken = msg['token'] as String?;
+        final codeOk = msg['code'] != null && msg['code'] == _currentCode;
+        final tokenOk = !codeOk &&
+            presentedToken != null &&
+            _trustedToken != null &&
+            presentedToken == _trustedToken;
+
+        if (codeOk || tokenOk) {
           _hostSocket = socket;
           _hostSocketSub = sub;
           _peerDeviceName = msg['deviceName'] as String?;
+          if (codeOk) {
+            // A brand-new pairing via the human code mints a fresh trust
+            // token so this same controller can silently reconnect later.
+            _trustedToken = _generateToken();
+          }
           socket.add(
-            jsonEncode({'type': 'auth_ok', 'deviceName': _localDeviceName}),
+            jsonEncode({
+              'type': 'auth_ok',
+              'deviceName': _localDeviceName,
+              'token': _trustedToken,
+            }),
           );
           onPeerConnected?.call(_peerDeviceName);
         } else {
-          socket.add(jsonEncode({'type': 'auth_fail', 'reason': 'invalid_code'}));
+          socket.add(
+            jsonEncode({
+              'type': 'auth_fail',
+              'reason': presentedToken != null ? 'token_invalid' : 'invalid_code',
+            }),
+          );
           socket.close();
         }
         break;
@@ -206,17 +249,24 @@ class RemoteControlService {
     _peerDeviceName = null;
   }
 
-  /// Kicks any connected controller and rotates the pairing code. Used for
-  /// both the explicit "Refresh Code" and "Unpair" actions on the host.
+  /// Rotates only the ephemeral human pairing code. Does not touch an
+  /// existing trust token or kick a live connection (which authenticated
+  /// with the token, not the code, if it's a returning controller).
   String refreshCode() {
+    _currentCode = _generateCode();
+    return _currentCode!;
+  }
+
+  /// Revokes the trusted device: kicks the live connection (if any) and
+  /// clears the trust token so it can no longer silently reconnect.
+  void forgetTrustedDevice() {
+    _trustedToken = null;
     if (_hostSocket != null) {
       try {
-        _hostSocket!.add(jsonEncode({'type': 'unpaired', 'reason': 'code_refreshed'}));
+        _hostSocket!.add(jsonEncode({'type': 'unpaired', 'reason': 'forgotten'}));
       } catch (_) {}
       _cleanupHostSocket(closeSocket: true);
     }
-    _currentCode = _generateCode();
-    return _currentCode!;
   }
 
   void sendSync(Map<String, dynamic> snapshot) {
@@ -240,13 +290,18 @@ class RemoteControlService {
     await _httpServer?.close(force: true);
     _httpServer = null;
     _currentCode = null;
+    _trustedToken = null;
   }
 
   // -------------------------------------------------------------------------
   // Controller role
   // -------------------------------------------------------------------------
 
-  Future<_DiscoveryReply> _discover(String code, String deviceName) async {
+  Future<_DiscoveryReply> _discover({
+    String? code,
+    String? token,
+    required String deviceName,
+  }) async {
     final discSocket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
     discSocket.broadcastEnabled = true;
     final completer = Completer<_DiscoveryReply>();
@@ -275,7 +330,12 @@ class RemoteControlService {
     try {
       final broadcastAddresses = await _computeBroadcastAddresses();
       final payload = utf8.encode(
-        jsonEncode({'type': 'discover', 'code': code, 'deviceName': deviceName}),
+        jsonEncode({
+          'type': 'discover',
+          'code': ?code,
+          'token': ?token,
+          'deviceName': deviceName,
+        }),
       );
 
       for (var attempt = 0; attempt < 4 && !completer.isCompleted; attempt++) {
@@ -321,9 +381,21 @@ class RemoteControlService {
     return addresses;
   }
 
-  Future<PairResult> pairWithCode(String code, {required String deviceName}) async {
+  Future<PairResult> pairWithCode(String code, {required String deviceName}) =>
+      _pair(code: code, deviceName: deviceName);
+
+  /// Silent reconnect using a previously-issued trust token instead of a
+  /// human-entered code — used to resume a pairing after an app restart.
+  Future<PairResult> reconnectWithToken(String token, {required String deviceName}) =>
+      _pair(token: token, deviceName: deviceName);
+
+  Future<PairResult> _pair({
+    String? code,
+    String? token,
+    required String deviceName,
+  }) async {
     try {
-      final reply = await _discover(code, deviceName);
+      final reply = await _discover(code: code, token: token, deviceName: deviceName);
 
       final ws = await WebSocket.connect('ws://${reply.address.address}:${reply.port}')
           .timeout(const Duration(seconds: 5));
@@ -338,7 +410,10 @@ class RemoteControlService {
               case 'auth_ok':
                 if (!authCompleter.isCompleted) {
                   authCompleter.complete(
-                    PairResult.success(msg['deviceName'] as String?),
+                    PairResult.success(
+                      msg['deviceName'] as String?,
+                      msg['token'] as String?,
+                    ),
                   );
                 }
                 break;
@@ -380,7 +455,14 @@ class RemoteControlService {
         },
       );
 
-      ws.add(jsonEncode({'type': 'auth', 'code': code, 'deviceName': deviceName}));
+      ws.add(
+        jsonEncode({
+          'type': 'auth',
+          'code': ?code,
+          'token': ?token,
+          'deviceName': deviceName,
+        }),
+      );
 
       final result = await authCompleter.future.timeout(
         const Duration(seconds: 5),
@@ -452,12 +534,14 @@ class PairResult {
   final bool success;
   final String? errorReason;
   final String? peerDeviceName;
+  final String? token;
 
-  const PairResult.success(this.peerDeviceName)
+  const PairResult.success(this.peerDeviceName, this.token)
       : success = true,
         errorReason = null;
 
   const PairResult.failure(this.errorReason)
       : success = false,
-        peerDeviceName = null;
+        peerDeviceName = null,
+        token = null;
 }
