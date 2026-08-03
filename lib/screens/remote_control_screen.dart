@@ -534,10 +534,14 @@ class _SavedControllerView extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.all(24),
       child: Column(
+        // stretch is load-bearing, not cosmetic: Scaffold hands its body loose
+        // width constraints, and while reconnecting the full-width buttons
+        // below are hidden — so without it this Column shrink-wraps to the
+        // text and Scaffold parks the whole thing against the left edge.
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Centred rather than pinned to the top: while reconnecting the
-          // buttons below are hidden, which left the status stranded against
-          // the app bar with the rest of the screen empty.
+          // Centred vertically too, since the hidden buttons would otherwise
+          // leave the status stranded up against the app bar.
           Expanded(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,

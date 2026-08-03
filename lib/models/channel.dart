@@ -155,9 +155,15 @@ final List<Channel> initialChannels = [
       logo:
           "https://res.cloudinary.com/dgly8b9lq/image/upload/v1741874559/fm_radio/hiru_logo.jpg"),
   Channel(
+    id: "sunfm",
+    name: "Sun FM",
+    url: "https://radio.lotustechnologieslk.net:2020/stream/sunfmgarden",
+    logo: "https://www.sunfm.lk/images/lllistenlivelogo.jpg",
+  ),
+  Channel(
       id: "buddhistradio",
       name: "බෞද්ධයා ගුවන්විදුලිය",
       url: "http://uk14freenew.listen2myradio.com:20718/;",
       logo:
-          "https://thebuddhistradio.radio12345.com/users.img/2789622/1746455781/icon_thumb_80_1746455781.jpg"),
+          "https://thebuddhistradio.radio12345.com/users.img/2789622/37/87/628394002794.jpg"),
 ];
