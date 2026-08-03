@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
@@ -26,9 +27,29 @@ class RemoteControlProvider with ChangeNotifier {
   static const _kHostTrustedPeerName = 'remote_host_trusted_peer_name';
   static const _kControllerToken = 'remote_controller_token';
   static const _kControllerHostName = 'remote_controller_host_name';
+  static const _kControllerHostAddress = 'remote_controller_host_address';
+
+  /// Backoff for silent controller reconnects. The conditions that kill a LAN
+  /// socket — Wi-Fi power save with the screen off, Doze freezing the host —
+  /// clear up on their own within seconds to minutes, so we keep trying rather
+  /// than making the user go find the Retry button.
+  static const _reconnectBackoff = <Duration>[
+    Duration(seconds: 2),
+    Duration(seconds: 5),
+    Duration(seconds: 10),
+    Duration(seconds: 20),
+    Duration(seconds: 30),
+  ];
 
   final RemoteControlService _service = RemoteControlService();
   SharedPreferences? _prefsCache;
+
+  Timer? _reconnectTimer;
+  int _reconnectAttempt = 0;
+
+  /// Set when the user (or the host) ended the pairing deliberately, so the
+  /// backoff loop and the resume hook stay quiet until they ask again.
+  bool _suppressAutoReconnect = false;
 
   Future<SharedPreferences> _getPrefs() async {
     return _prefsCache ??= await SharedPreferences.getInstance();
@@ -158,19 +179,64 @@ class RemoteControlProvider with ChangeNotifier {
       final hostName = prefs.getString(_kControllerHostName);
       if (token != null) {
         _savedControllerHostName = hostName;
+        _suppressAutoReconnect = false;
         notifyListeners();
         await _attemptTokenReconnect(token);
+        if (_role != RemoteRole.controller) _scheduleReconnect();
       }
     }
   }
 
-  /// Manually retries a saved-but-not-currently-connected pairing (e.g. the
-  /// host wasn't reachable on the last silent attempt).
-  Future<void> retryReconnect() async {
+  /// Manually retries a saved-but-not-currently-connected pairing. Returns
+  /// true once connected; on failure [lastError] says why. Failing here just
+  /// hands back to the automatic backoff loop.
+  Future<bool> retryReconnect() async {
     final prefs = await _getPrefs();
     final token = prefs.getString(_kControllerToken);
-    if (token == null) return;
-    await _attemptTokenReconnect(token);
+    if (token == null) return false;
+    _cancelReconnect();
+    _suppressAutoReconnect = false;
+    _reconnectAttempt = 0;
+    await _attemptTokenReconnect(token, manual: true);
+    final connected = _role == RemoteRole.controller;
+    if (!connected) _scheduleReconnect();
+    return connected;
+  }
+
+  /// Call when the app returns to the foreground. A socket that died while the
+  /// screen was off can't be noticed until now, and the host is only reliably
+  /// reachable once it's awake too, so this is the cheapest moment to get the
+  /// pairing back without the user doing anything.
+  void onAppResumed() {
+    if (_role == RemoteRole.host || _suppressAutoReconnect) return;
+    if (isPeerConnected) return;
+    _cancelReconnect();
+    _reconnectAttempt = 0;
+    _scheduleReconnect(immediate: true);
+  }
+
+  void _scheduleReconnect({bool immediate = false}) {
+    if (_suppressAutoReconnect || _reconnectTimer != null || _isAutoReconnecting) {
+      return;
+    }
+    final delay = immediate
+        ? Duration.zero
+        : _reconnectBackoff[min(_reconnectAttempt, _reconnectBackoff.length - 1)];
+    if (!immediate) _reconnectAttempt++;
+    _reconnectTimer = Timer(delay, () async {
+      _reconnectTimer = null;
+      if (_suppressAutoReconnect || _role == RemoteRole.controller) return;
+      final prefs = await _getPrefs();
+      final token = prefs.getString(_kControllerToken);
+      if (token == null) return;
+      await _attemptTokenReconnect(token);
+      if (_role != RemoteRole.controller) _scheduleReconnect();
+    });
+  }
+
+  void _cancelReconnect() {
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
   }
 
   // -------------------------------------------------------------------------
@@ -180,6 +246,9 @@ class RemoteControlProvider with ChangeNotifier {
   Future<void> startHosting() async {
     _isBusy = true;
     _lastError = null;
+    // This device is the audio end now — nothing here should be chasing a
+    // saved controller pairing in the background.
+    _cancelReconnect();
     notifyListeners();
     try {
       final name = await _deviceName();
@@ -249,6 +318,9 @@ class RemoteControlProvider with ChangeNotifier {
   Future<PairResult> connectWithCode(String code) async {
     _isBusy = true;
     _lastError = null;
+    _cancelReconnect();
+    _suppressAutoReconnect = false;
+    _reconnectAttempt = 0;
     notifyListeners();
     try {
       final name = await _deviceName();
@@ -256,7 +328,11 @@ class RemoteControlProvider with ChangeNotifier {
       if (result.success) {
         _role = RemoteRole.controller;
         _peerDeviceName = result.peerDeviceName;
-        await _persistControllerTrust(result.token, result.peerDeviceName);
+        await _persistControllerTrust(
+          result.token,
+          result.peerDeviceName,
+          hostAddress: result.hostAddress,
+        );
       } else {
         _lastError = _describeError(result.errorReason);
       }
@@ -267,22 +343,37 @@ class RemoteControlProvider with ChangeNotifier {
     }
   }
 
-  Future<void> _attemptTokenReconnect(String token) async {
+  Future<void> _attemptTokenReconnect(String token, {bool manual = false}) async {
+    if (_isAutoReconnecting || _service.isConnectedToHost) return;
     _isAutoReconnecting = true;
+    if (manual) _lastError = null;
     notifyListeners();
     try {
       final name = await _deviceName();
-      final result = await _service.reconnectWithToken(token, deviceName: name);
+      final prefs = await _getPrefs();
+      final result = await _service.reconnectWithToken(
+        token,
+        deviceName: name,
+        lastKnownAddress: prefs.getString(_kControllerHostAddress),
+      );
       if (result.success) {
         _role = RemoteRole.controller;
         _peerDeviceName = result.peerDeviceName;
+        _reconnectAttempt = 0;
+        _lastError = null;
         await _persistControllerTrust(
           result.token,
           result.peerDeviceName ?? _savedControllerHostName,
+          hostAddress: result.hostAddress,
         );
       } else if (result.errorReason == 'token_invalid') {
         // Host explicitly rejected this token (revoked) — stop retrying.
+        _suppressAutoReconnect = true;
+        _cancelReconnect();
+        _lastError = _describeError(result.errorReason);
         await _clearControllerTrust();
+      } else if (manual) {
+        _lastError = _describeError(result.errorReason);
       }
       // Any other failure (timeout/busy/connection_error) just means the
       // host isn't reachable right now — keep the saved token for later.
@@ -345,7 +436,14 @@ class RemoteControlProvider with ChangeNotifier {
       _ => 'Disconnected from the remote device.',
     };
     if (reason == 'forgotten') {
+      _suppressAutoReconnect = true;
+      _cancelReconnect();
       _clearControllerTrust();
+    } else if (reason == 'connection_lost') {
+      // Wi-Fi power save and Doze both drop the socket without warning while
+      // the screen is off — get back on it ourselves rather than leaving the
+      // user to notice and press Retry.
+      _scheduleReconnect();
     }
     notifyListeners();
   }
@@ -365,6 +463,8 @@ class RemoteControlProvider with ChangeNotifier {
   /// Ends the current session only — the saved trust token is kept so the
   /// next app launch (or [retryReconnect]) can silently reconnect again.
   Future<void> disconnectController() async {
+    _suppressAutoReconnect = true;
+    _cancelReconnect();
     await _service.disconnectFromHost();
     _role = RemoteRole.none;
     _peerDeviceName = null;
@@ -377,6 +477,8 @@ class RemoteControlProvider with ChangeNotifier {
   /// Disconnects and permanently forgets the saved host — nothing will
   /// auto-reconnect next launch until a fresh code is entered.
   Future<void> forgetThisDevice() async {
+    _suppressAutoReconnect = true;
+    _cancelReconnect();
     await _service.disconnectFromHost();
     _role = RemoteRole.none;
     _peerDeviceName = null;
@@ -387,15 +489,25 @@ class RemoteControlProvider with ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _persistControllerTrust(String? token, String? hostName) async {
+  Future<void> _persistControllerTrust(
+    String? token,
+    String? hostName, {
+    String? hostAddress,
+  }) async {
     if (token == null) return;
     final prefs = await _getPrefs();
     await prefs.setString(_kLastRole, 'controller');
     await prefs.setString(_kControllerToken, token);
     if (hostName != null) {
       await prefs.setString(_kControllerHostName, hostName);
+      _savedControllerHostName = hostName;
     }
-    _savedControllerHostName = hostName;
+    // Remembered so the next reconnect can go straight to the host over
+    // unicast, instead of depending on a broadcast that a sleeping Wi-Fi chip
+    // will silently drop.
+    if (hostAddress != null) {
+      await prefs.setString(_kControllerHostAddress, hostAddress);
+    }
   }
 
   Future<void> _clearControllerTrust() async {
@@ -403,11 +515,13 @@ class RemoteControlProvider with ChangeNotifier {
     await prefs.remove(_kLastRole);
     await prefs.remove(_kControllerToken);
     await prefs.remove(_kControllerHostName);
+    await prefs.remove(_kControllerHostAddress);
     _savedControllerHostName = null;
   }
 
   @override
   void dispose() {
+    _cancelReconnect();
     _remotePlayerStateController.close();
     _remoteVolumeController.close();
     _service.dispose();

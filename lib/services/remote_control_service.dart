@@ -22,6 +22,14 @@ class RemoteControlService {
   static const int controlPort = 47531;
   static const _uuid = Uuid();
 
+  /// Keepalive for the control socket, applied on both ends. Without it a
+  /// peer that goes away silently (Wi-Fi power save with the screen off, Doze
+  /// freezing the process) leaves a half-open socket that Dart still reports
+  /// as connected — which used to leave the host answering `discover_busy` to
+  /// the very controller trying to come back. Dart closes the socket if no
+  /// pong arrives within the interval, so it self-heals in ~2x this.
+  static const _keepAlive = Duration(seconds: 10);
+
   // --- Host-side state ---------------------------------------------------
   RawDatagramSocket? _hostDiscoverySocket;
   HttpServer? _httpServer;
@@ -138,6 +146,8 @@ class RemoteControlService {
       socket.close();
       return;
     }
+
+    socket.pingInterval = _keepAlive;
 
     late StreamSubscription sub;
     Timer? authTimeout;
@@ -386,20 +396,91 @@ class RemoteControlService {
 
   /// Silent reconnect using a previously-issued trust token instead of a
   /// human-entered code — used to resume a pairing after an app restart.
-  Future<PairResult> reconnectWithToken(String token, {required String deviceName}) =>
-      _pair(token: token, deviceName: deviceName);
+  ///
+  /// [lastKnownAddress] is tried as a direct unicast connect before falling
+  /// back to the broadcast handshake: a Wi-Fi chip in power save (host screen
+  /// off) drops inbound broadcast frames, so discovery goes unanswered even
+  /// though a plain TCP connect to that same host still lands.
+  Future<PairResult> reconnectWithToken(
+    String token, {
+    required String deviceName,
+    String? lastKnownAddress,
+  }) =>
+      _pair(
+        token: token,
+        deviceName: deviceName,
+        lastKnownAddress: lastKnownAddress,
+      );
+
+  /// Verdicts that came from the host itself — no point re-asking over a
+  /// different transport with the same credentials.
+  static const _definitiveAuthFailures = {'busy', 'token_invalid', 'invalid_code'};
 
   Future<PairResult> _pair({
     String? code,
     String? token,
     required String deviceName,
+    String? lastKnownAddress,
   }) async {
+    if (_controllerSocket != null) {
+      return const PairResult.failure('already_connected');
+    }
+
+    if (lastKnownAddress != null) {
+      final direct = await _connectAndAuth(
+        address: lastKnownAddress,
+        port: controlPort,
+        code: code,
+        token: token,
+        deviceName: deviceName,
+      );
+      if (direct != null &&
+          (direct.success || _definitiveAuthFailures.contains(direct.errorReason))) {
+        return direct;
+      }
+      // Unreachable at that address (new DHCP lease, different network) —
+      // fall through and go looking for it.
+    }
+
     try {
       final reply = await _discover(code: code, token: token, deviceName: deviceName);
+      final result = await _connectAndAuth(
+        address: reply.address.address,
+        port: reply.port,
+        code: code,
+        token: token,
+        deviceName: deviceName,
+      );
+      return result ?? const PairResult.failure('connection_error');
+    } catch (e) {
+      if (e == 'busy') return const PairResult.failure('busy');
+      if (e == 'timeout') return const PairResult.failure('timeout');
+      debugPrint('Pairing error: $e');
+      return const PairResult.failure('connection_error');
+    }
+  }
 
-      final ws = await WebSocket.connect('ws://${reply.address.address}:${reply.port}')
+  /// Opens a control socket to a known address and runs the auth handshake.
+  /// Returns null when the socket could never be opened, so callers can try
+  /// another address; otherwise the host's verdict.
+  Future<PairResult?> _connectAndAuth({
+    required String address,
+    required int port,
+    String? code,
+    String? token,
+    required String deviceName,
+  }) async {
+    final WebSocket ws;
+    try {
+      ws = await WebSocket.connect('ws://$address:$port')
           .timeout(const Duration(seconds: 5));
+    } catch (e) {
+      debugPrint('Control socket to $address:$port unreachable: $e');
+      return null;
+    }
+    ws.pingInterval = _keepAlive;
 
+    try {
       final authCompleter = Completer<PairResult>();
       late StreamSubscription wsSub;
       wsSub = ws.listen(
@@ -413,6 +494,7 @@ class RemoteControlService {
                     PairResult.success(
                       msg['deviceName'] as String?,
                       msg['token'] as String?,
+                      hostAddress: address,
                     ),
                   );
                 }
@@ -436,22 +518,10 @@ class RemoteControlService {
             debugPrint('Malformed message from host: $e');
           }
         },
-        onDone: () {
-          if (!authCompleter.isCompleted) {
-            authCompleter.complete(const PairResult.failure('connection_lost'));
-          } else {
-            onUnpaired?.call('connection_lost');
-          }
-          _cleanupControllerSocket();
-        },
+        onDone: () => _handleControllerSocketClosed(ws, authCompleter),
         onError: (Object e) {
           debugPrint('Controller socket error: $e');
-          if (!authCompleter.isCompleted) {
-            authCompleter.complete(const PairResult.failure('connection_lost'));
-          } else {
-            onUnpaired?.call('connection_lost');
-          }
-          _cleanupControllerSocket();
+          _handleControllerSocketClosed(ws, authCompleter);
         },
       );
 
@@ -478,11 +548,30 @@ class RemoteControlService {
       }
       return result;
     } catch (e) {
-      if (e == 'busy') return const PairResult.failure('busy');
-      if (e == 'timeout') return const PairResult.failure('timeout');
-      debugPrint('Pairing error: $e');
+      debugPrint('Auth handshake with $address failed: $e');
+      try {
+        await ws.close();
+      } catch (_) {}
       return const PairResult.failure('connection_error');
     }
+  }
+
+  /// A control socket closed. Before auth resolved this is just a failed
+  /// attempt; after it, only the socket that actually became the live session
+  /// may report an unpair — a host that rejects auth ('busy', bad token) also
+  /// closes, and reporting that as a dropped session would clobber the real
+  /// reason and kick off a pointless reconnect.
+  void _handleControllerSocketClosed(
+    WebSocket ws,
+    Completer<PairResult> authCompleter,
+  ) {
+    if (!authCompleter.isCompleted) {
+      authCompleter.complete(const PairResult.failure('connection_lost'));
+      return;
+    }
+    if (!identical(ws, _controllerSocket)) return;
+    onUnpaired?.call('connection_lost');
+    _cleanupControllerSocket();
   }
 
   void sendCommand(Map<String, dynamic> cmd) {
@@ -536,12 +625,17 @@ class PairResult {
   final String? peerDeviceName;
   final String? token;
 
-  const PairResult.success(this.peerDeviceName, this.token)
+  /// IP the host was actually reached on — persisted by the caller so the next
+  /// reconnect can skip broadcast discovery and go straight there.
+  final String? hostAddress;
+
+  const PairResult.success(this.peerDeviceName, this.token, {this.hostAddress})
       : success = true,
         errorReason = null;
 
   const PairResult.failure(this.errorReason)
       : success = false,
         peerDeviceName = null,
-        token = null;
+        token = null,
+        hostAddress = null;
 }

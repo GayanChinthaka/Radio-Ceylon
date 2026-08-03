@@ -43,6 +43,17 @@ class _RemoteControlScreenState extends State<RemoteControlScreen> {
     if (remote.lastError != null) _showMessage(remote.lastError!);
   }
 
+  /// A failed retry can leave this screen showing something else entirely
+  /// (a revoked pairing drops back to the role choice), so the reason has to
+  /// be surfaced explicitly or the screen just changes with no explanation.
+  Future<void> _retry() async {
+    final remote = context.read<RemoteControlProvider>();
+    final connected = await remote.retryReconnect();
+    if (!connected && remote.lastError != null) {
+      _showMessage(remote.lastError!);
+    }
+  }
+
   Future<void> _connect() async {
     final code = _codeController.text.trim();
     if (code.length != 6) {
@@ -87,6 +98,7 @@ class _RemoteControlScreenState extends State<RemoteControlScreen> {
           if (remote.savedHostNameHint != null) {
             return _SavedControllerView(
               remote: remote,
+              onRetry: _retry,
               onEnterDifferentCode: () =>
                   setState(() => _mode = _ScreenMode.controllerEntry),
             );
@@ -505,10 +517,12 @@ class _ControllerConnectedView extends StatelessWidget {
 
 class _SavedControllerView extends StatelessWidget {
   final RemoteControlProvider remote;
+  final VoidCallback onRetry;
   final VoidCallback onEnterDifferentCode;
 
   const _SavedControllerView({
     required this.remote,
+    required this.onRetry,
     required this.onEnterDifferentCode,
   });
 
@@ -521,36 +535,51 @@ class _SavedControllerView extends StatelessWidget {
       padding: const EdgeInsets.all(24),
       child: Column(
         children: [
-          const SizedBox(height: 60),
-          Icon(
-            reconnecting ? Icons.sync : Icons.link_off,
-            size: 64,
-            color: reconnecting
-                ? Theme.of(context).primaryColor
-                : Theme.of(context).disabledColor,
-          ),
-          const SizedBox(height: 20),
-          Text(
-            reconnecting ? 'Reconnecting to $hostName…' : "Couldn't reach $hostName",
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-              color: Theme.of(context).textTheme.bodyLarge?.color,
+          // Centred rather than pinned to the top: while reconnecting the
+          // buttons below are hidden, which left the status stranded against
+          // the app bar with the rest of the screen empty.
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  reconnecting ? Icons.sync : Icons.link_off,
+                  size: 64,
+                  color: reconnecting
+                      ? Theme.of(context).primaryColor
+                      : Theme.of(context).disabledColor,
+                ),
+                const SizedBox(height: 20),
+                Text(
+                  reconnecting
+                      ? 'Reconnecting to $hostName…'
+                      : "Couldn't reach $hostName",
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: Theme.of(context).textTheme.bodyLarge?.color,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+                if (!reconnecting) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    'Make sure both phones are on the same Wi-Fi network, and that '
+                    'the other phone is awake. Retrying automatically…',
+                    style: TextStyle(
+                      color: Theme.of(context).disabledColor,
+                      fontSize: 13,
+                      height: 1.4,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+              ],
             ),
-            textAlign: TextAlign.center,
           ),
-          if (!reconnecting) ...[
-            const SizedBox(height: 8),
-            Text(
-              'Make sure both phones are on the same Wi-Fi network.',
-              style: TextStyle(color: Theme.of(context).disabledColor, fontSize: 13),
-              textAlign: TextAlign.center,
-            ),
-          ],
-          const Spacer(),
           if (!reconnecting) ...[
             ElevatedButton.icon(
-              onPressed: remote.retryReconnect,
+              onPressed: onRetry,
               icon: const Icon(Icons.refresh, color: Colors.black),
               label: const Text(
                 'Retry',

@@ -47,8 +47,34 @@ Future<void> main() async {
   );
 }
 
-class RadioApp extends StatelessWidget {
+class RadioApp extends StatefulWidget {
   const RadioApp({super.key});
+
+  @override
+  State<RadioApp> createState() => _RadioAppState();
+}
+
+class _RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // A remote pairing dropped while the screen was off can't be noticed until
+    // the app is foregrounded again — pick it back up quietly here.
+    if (state == AppLifecycleState.resumed) {
+      context.read<RemoteControlProvider>().onAppResumed();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
