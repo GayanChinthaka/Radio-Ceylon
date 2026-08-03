@@ -15,6 +15,132 @@ import 'donate_screen.dart';
 import 'remote_control_screen.dart';
 
 // ---------------------------------------------------------------------------
+// Sleep timer
+// ---------------------------------------------------------------------------
+
+/// Sentinel used by the "Other..." radio option in the sleep-timer dialog.
+const int _kCustomSleepOption = -1;
+
+/// Owns the sleep-timer deadline and ticks once a second so only the widgets
+/// that show the countdown rebuild – never the whole channel grid.
+///
+/// The deadline is persisted so a restart does not silently drop the timer.
+class _SleepTimerModel extends ChangeNotifier {
+  static const String _deadlineKey = 'sleep_timer_deadline_ms';
+  static const String _minutesKey = 'sleep_timer_minutes';
+
+  /// Called when the timer runs out – stops playback.
+  final Future<void> Function() onElapsed;
+
+  Timer? _stopTimer;
+  Timer? _ticker;
+  DateTime? _deadline;
+  int? _minutes;
+
+  _SleepTimerModel({required this.onElapsed});
+
+  bool get isActive => _deadline != null;
+
+  /// The duration the user picked, not what is left – used to tick the radio.
+  int? get minutes => _minutes;
+
+  DateTime? get deadline => _deadline;
+
+  Duration? get remaining {
+    final deadline = _deadline;
+    if (deadline == null) return null;
+    final left = deadline.difference(DateTime.now());
+    return left.isNegative ? Duration.zero : left;
+  }
+
+  /// Restores a timer that was still running when the app was last closed.
+  Future<void> restore() async {
+    final prefs = await SharedPreferences.getInstance();
+    final deadlineMs = prefs.getInt(_deadlineKey);
+    final minutes = prefs.getInt(_minutesKey);
+    if (deadlineMs == null || minutes == null) return;
+
+    final deadline = DateTime.fromMillisecondsSinceEpoch(deadlineMs);
+    final left = deadline.difference(DateTime.now());
+    if (left.isNegative || left == Duration.zero) {
+      await _clearPersisted();
+      return;
+    }
+    _arm(minutes, deadline, left);
+  }
+
+  Future<void> start(int minutes) async {
+    final deadline = DateTime.now().add(Duration(minutes: minutes));
+    _arm(minutes, deadline, Duration(minutes: minutes));
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_deadlineKey, deadline.millisecondsSinceEpoch);
+    await prefs.setInt(_minutesKey, minutes);
+  }
+
+  Future<void> cancel() async {
+    _disarm();
+    notifyListeners();
+    await _clearPersisted();
+  }
+
+  void _arm(int minutes, DateTime deadline, Duration left) {
+    _stopTimer?.cancel();
+    _ticker?.cancel();
+    _minutes = minutes;
+    _deadline = deadline;
+    _stopTimer = Timer(left, () async {
+      _disarm();
+      notifyListeners();
+      await _clearPersisted();
+      await onElapsed();
+    });
+    // Drives the countdown label in the player chip and the dialog.
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
+  void _disarm() {
+    _stopTimer?.cancel();
+    _stopTimer = null;
+    _ticker?.cancel();
+    _ticker = null;
+    _deadline = null;
+    _minutes = null;
+  }
+
+  Future<void> _clearPersisted() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_deadlineKey);
+    await prefs.remove(_minutesKey);
+  }
+
+  @override
+  void dispose() {
+    _disarm();
+    super.dispose();
+  }
+}
+
+/// `m:ss` under an hour, `h:mm:ss` above it.
+String _formatRemaining(Duration d) {
+  final hours = d.inHours;
+  final minutes = d.inMinutes.remainder(60);
+  final seconds = d.inSeconds.remainder(60);
+  final paddedSeconds = seconds.toString().padLeft(2, '0');
+  if (hours > 0) {
+    return '$hours:${minutes.toString().padLeft(2, '0')}:$paddedSeconds';
+  }
+  return '$minutes:$paddedSeconds';
+}
+
+/// Locale-aware wall-clock time the radio will stop at, e.g. `11:04 PM`.
+String _formatStopTime(BuildContext context, DateTime deadline) =>
+    TimeOfDay.fromDateTime(deadline).format(context);
+
+// ---------------------------------------------------------------------------
 // Home Screen
 // ---------------------------------------------------------------------------
 
@@ -34,11 +160,19 @@ class _HomeScreenState extends State<HomeScreen>
   static const String _lastTabKey = 'last_tab_index';
 
   /// Cancellable sleep timer – prevents dangling callbacks after dispose.
-  Timer? _sleepTimer;
+  late final _SleepTimerModel _sleepTimer;
 
   @override
   void initState() {
     super.initState();
+
+    _sleepTimer = _SleepTimerModel(
+      onElapsed: () async {
+        if (!mounted) return;
+        await Provider.of<ChannelProvider>(context, listen: false).stop();
+      },
+    );
+    _sleepTimer.restore();
 
     _tabController = TabController(length: 2, vsync: this);
     _loadLastTab();
@@ -80,7 +214,7 @@ class _HomeScreenState extends State<HomeScreen>
   void dispose() {
     _glowController.dispose();
     _tabController.dispose();
-    _sleepTimer?.cancel();
+    _sleepTimer.dispose();
     super.dispose();
   }
 
@@ -89,10 +223,16 @@ class _HomeScreenState extends State<HomeScreen>
   // -------------------------------------------------------------------------
 
   void _startSleepTimer(int minutes) {
-    _sleepTimer?.cancel();
-    _sleepTimer = Timer(Duration(minutes: minutes), () {
-      Provider.of<ChannelProvider>(context, listen: false).stop();
-    });
+    _sleepTimer.start(minutes);
+    final deadline = DateTime.now().add(Duration(minutes: minutes));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Radio will stop at ${_formatStopTime(context, deadline)} '
+          '(in $minutes min).',
+        ),
+      ),
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -165,7 +305,7 @@ class _HomeScreenState extends State<HomeScreen>
                     ),
                   );
                 } else if (value == 'timer') {
-                  _showSleepTimerDialog(context);
+                  _showSleepTimerDialog();
                 } else if (value == 'alarm') {
                   Navigator.push(
                     context,
@@ -221,12 +361,37 @@ class _HomeScreenState extends State<HomeScreen>
                   ),
                   PopupMenuItem<String>(
                     value: 'timer',
-                    child: Row(
-                      children: [
-                        Icon(Icons.timer_outlined, color: textColor, size: 20),
-                        const SizedBox(width: 10),
-                        Text('Sleep Timer', style: TextStyle(color: textColor)),
-                      ],
+                    // Shows the live countdown so an active timer is obvious
+                    // without having to open the dialog.
+                    child: AnimatedBuilder(
+                      animation: _sleepTimer,
+                      builder: (context, _) {
+                        final remaining = _sleepTimer.remaining;
+                        final accent = Theme.of(context).primaryColor;
+                        return Row(
+                          children: [
+                            Icon(
+                              remaining == null
+                                  ? Icons.timer_outlined
+                                  : Icons.timer,
+                              color: remaining == null ? textColor : accent,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 10),
+                            Text(
+                              'Sleep Timer',
+                              style: TextStyle(color: textColor),
+                            ),
+                            if (remaining != null) ...[
+                              const SizedBox(width: 8),
+                              Text(
+                                '${_formatRemaining(remaining)} left',
+                                style: TextStyle(color: accent, fontSize: 11),
+                              ),
+                            ],
+                          ],
+                        );
+                      },
                     ),
                   ),
                   PopupMenuItem<String>(
@@ -328,7 +493,11 @@ class _HomeScreenState extends State<HomeScreen>
               selector: (_, p) => p.currentChannel,
               builder: (context, currentChannel, _) {
                 if (currentChannel == null) return const SizedBox.shrink();
-                return _BottomPlayer(channel: currentChannel);
+                return _BottomPlayer(
+                  channel: currentChannel,
+                  sleepTimer: _sleepTimer,
+                  onSleepTimerTap: _showSleepTimerDialog,
+                );
               },
             ),
           ],
@@ -376,87 +545,143 @@ class _HomeScreenState extends State<HomeScreen>
   // Sleep Timer dialogs
   // -------------------------------------------------------------------------
 
-  void _showSleepTimerDialog(BuildContext context) {
-    final options = [15, 30, 45, 60];
+  void _showSleepTimerDialog() {
+    const options = [15, 30, 45, 60];
     showDialog(
       context: context,
-      builder: (context) {
-        return AlertDialog(
-          backgroundColor: Theme.of(context).cardColor,
-          title: Text(
-            'Sleep Timer',
-            style: TextStyle(
-              color: Theme.of(context).textTheme.bodyLarge?.color,
-            ),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                title: Text(
-                  'Off',
-                  style: TextStyle(
-                    color: Theme.of(context).textTheme.bodyLarge?.color,
+      builder: (dialogContext) {
+        // Rebuilds on every tick so the "stops at / left" line stays live and
+        // the radio moves the moment a duration is picked or cleared.
+        return AnimatedBuilder(
+          animation: _sleepTimer,
+          builder: (context, _) {
+            final textColor = Theme.of(context).textTheme.bodyLarge?.color;
+            final accent = Theme.of(context).primaryColor;
+            final disabledColor = Theme.of(context).disabledColor;
+
+            final active = _sleepTimer.isActive;
+            final selected = _sleepTimer.minutes;
+            final isCustom = active && !options.contains(selected);
+
+            return AlertDialog(
+              backgroundColor: Theme.of(context).cardColor,
+              titlePadding: const EdgeInsets.fromLTRB(24, 20, 24, 8),
+              contentPadding: const EdgeInsets.only(bottom: 8),
+              title: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        active ? Icons.timer : Icons.timer_outlined,
+                        color: active ? accent : textColor,
+                        size: 22,
+                      ),
+                      const SizedBox(width: 10),
+                      Text('Sleep Timer', style: TextStyle(color: textColor)),
+                    ],
                   ),
-                ),
-                onTap: () {
-                  _sleepTimer?.cancel();
-                  Navigator.pop(context);
-                },
-              ),
-              ...options.map(
-                (mins) => ListTile(
-                  title: Text(
-                    '$mins minutes',
+                  const SizedBox(height: 6),
+                  Text(
+                    active
+                        ? 'Stops at '
+                              '${_formatStopTime(context, _sleepTimer.deadline!)}'
+                              ' · ${_formatRemaining(_sleepTimer.remaining!)} left'
+                        : 'No timer set',
                     style: TextStyle(
-                      color: Theme.of(context).textTheme.bodyLarge?.color,
+                      fontSize: 12,
+                      fontWeight: FontWeight.normal,
+                      color: active ? accent : disabledColor,
                     ),
                   ),
-                  onTap: () {
-                    _startSleepTimer(mins);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text('Radio will stop in $mins minutes.'),
-                      ),
-                    );
+                ],
+              ),
+              content: SingleChildScrollView(
+                child: RadioGroup<int>(
+                  groupValue: active
+                      ? (isCustom ? _kCustomSleepOption : selected)
+                      : null,
+                  onChanged: (value) {
+                    if (value == null) return;
+                    if (value == _kCustomSleepOption) {
+                      Navigator.pop(context);
+                      _showCustomSleepTimerDialog();
+                      return;
+                    }
+                    _startSleepTimer(value);
                     Navigator.pop(context);
                   },
-                ),
-              ),
-              ListTile(
-                title: Text(
-                  'Other...',
-                  style: TextStyle(
-                    color: Theme.of(context).textTheme.bodyLarge?.color,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ...options.map(
+                        (mins) => RadioListTile<int>(
+                          value: mins,
+                          activeColor: accent,
+                          title: Text(
+                            '$mins minutes',
+                            style: TextStyle(color: textColor),
+                          ),
+                        ),
+                      ),
+                      RadioListTile<int>(
+                        value: _kCustomSleepOption,
+                        activeColor: accent,
+                        title: Text(
+                          isCustom ? 'Other... ($selected min)' : 'Other...',
+                          style: TextStyle(color: textColor),
+                        ),
+                      ),
+                      const Divider(height: 4),
+                      ListTile(
+                        enabled: active,
+                        leading: Icon(
+                          Icons.timer_off_outlined,
+                          size: 20,
+                          color: active
+                              ? Theme.of(context).colorScheme.error
+                              : disabledColor,
+                        ),
+                        title: Text(
+                          'Turn off timer',
+                          style: TextStyle(
+                            color: active
+                                ? Theme.of(context).colorScheme.error
+                                : disabledColor,
+                          ),
+                        ),
+                        onTap: active
+                            ? () {
+                                _sleepTimer.cancel();
+                                Navigator.pop(context);
+                                ScaffoldMessenger.of(
+                                  this.context,
+                                ).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('Sleep timer turned off.'),
+                                  ),
+                                );
+                              }
+                            : null,
+                      ),
+                    ],
                   ),
                 ),
-                onTap: () {
-                  Navigator.pop(context);
-                  _showCustomSleepTimerDialog(context);
-                },
               ),
-            ],
-          ),
+            );
+          },
         );
       },
     );
   }
 
-  void _showCustomSleepTimerDialog(BuildContext context) {
+  void _showCustomSleepTimerDialog() {
     showDialog(
       context: context,
-      builder: (dialogContext) {
-        // StatefulBuilder owns the controller so it is guaranteed to be
-        // disposed when the dialog widget is removed from the tree.
-        return _CustomSleepTimerDialog(
-          onSet: (mins) {
-            _startSleepTimer(mins);
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Radio will stop in $mins minutes.')),
-            );
-          },
-        );
-      },
+      // The dialog owns its controller so it is guaranteed to be disposed
+      // when the widget is removed from the tree.
+      builder: (_) => _CustomSleepTimerDialog(onSet: _startSleepTimer),
     );
   }
 }
@@ -701,8 +926,14 @@ class _ChannelCard extends StatelessWidget {
 
 class _BottomPlayer extends StatelessWidget {
   final Channel channel;
+  final _SleepTimerModel sleepTimer;
+  final VoidCallback onSleepTimerTap;
 
-  const _BottomPlayer({required this.channel});
+  const _BottomPlayer({
+    required this.channel,
+    required this.sleepTimer,
+    required this.onSleepTimerTap,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -770,6 +1001,8 @@ class _BottomPlayer extends StatelessWidget {
                               fontWeight: FontWeight.bold,
                               fontSize: 16,
                             ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
                           StreamBuilder<PlayerState>(
                             stream: provider.playerStateStream,
@@ -793,6 +1026,50 @@ class _BottomPlayer extends StatelessWidget {
                           ),
                         ],
                       ),
+                    ),
+                    // Always-visible proof that a sleep timer is running –
+                    // tap to change or clear it.
+                    AnimatedBuilder(
+                      animation: sleepTimer,
+                      builder: (context, _) {
+                        final remaining = sleepTimer.remaining;
+                        if (remaining == null) return const SizedBox.shrink();
+                        final accent = Theme.of(context).primaryColor;
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 4),
+                          child: Material(
+                            color: accent.withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(20),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(20),
+                              onTap: onSleepTimerTap,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.timer, color: accent, size: 14),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      _formatRemaining(remaining),
+                                      style: TextStyle(
+                                        color: accent,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
                     ),
                     StreamBuilder<PlayerState>(
                       stream: provider.playerStateStream,

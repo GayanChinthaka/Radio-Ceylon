@@ -1,8 +1,18 @@
 import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'donate_screen.dart';
 
-class AboutScreen extends StatelessWidget {
+class AboutScreen extends StatefulWidget {
   const AboutScreen({super.key});
+
+  @override
+  State<AboutScreen> createState() => _AboutScreenState();
+}
+
+class _AboutScreenState extends State<AboutScreen> {
+  /// Reads the version baked in from pubspec.yaml at build time – kept as a
+  /// field so it is fetched once instead of on every rebuild.
+  late final Future<PackageInfo> _packageInfo = PackageInfo.fromPlatform();
 
   @override
   Widget build(BuildContext context) {
@@ -43,12 +53,20 @@ class AboutScreen extends StatelessWidget {
                 color: Theme.of(context).textTheme.bodyLarge?.color,
               ),
             ),
-            Text(
-              'Version 1.0.0',
-              style: TextStyle(
-                color: Theme.of(context).disabledColor,
-                fontSize: 16,
-              ),
+            FutureBuilder<PackageInfo>(
+              future: _packageInfo,
+              builder: (context, snapshot) {
+                final info = snapshot.data;
+                return Text(
+                  info == null
+                      ? 'Version'
+                      : 'Version ${info.version} (build ${info.buildNumber})',
+                  style: TextStyle(
+                    color: Theme.of(context).disabledColor,
+                    fontSize: 16,
+                  ),
+                );
+              },
             ),
             const SizedBox(height: 40),
             _buildInfoCard(
