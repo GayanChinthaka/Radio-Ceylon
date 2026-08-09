@@ -1090,18 +1090,18 @@ class _BottomPlayer extends StatelessWidget {
                           );
                         } else if (playing != true) {
                           return IconButton(
-                            icon: const Icon(
+                            icon: Icon(
                               Icons.play_arrow,
-                              color: Colors.white,
+                              color: Theme.of(context).textTheme.bodyLarge?.color,
                               size: 32,
                             ),
                             onPressed: () => provider.playChannel(channel),
                           );
                         } else {
                           return IconButton(
-                            icon: const Icon(
+                            icon: Icon(
                               Icons.stop,
-                              color: Colors.white,
+                              color: Theme.of(context).textTheme.bodyLarge?.color,
                               size: 32,
                             ),
                             onPressed: provider.stop,

@@ -88,20 +88,22 @@ class _RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
               : ThemeMode.light,
           theme: ThemeData(
             brightness: Brightness.light,
-            primaryColor: Color(0xFF00E676),
-            scaffoldBackgroundColor: Colors.white,
-            colorScheme: ColorScheme.light(
-              primary: Color(0xFF00E676),
-              secondary: Color(0xFF1DE9B6),
+            primaryColor: const Color(0xFF008A4B),
+            scaffoldBackgroundColor: const Color(0xFFF5F5F7),
+            cardColor: Colors.white,
+            colorScheme: const ColorScheme.light(
+              primary: Color(0xFF008A4B),
+              secondary: Color(0xFF00BFA5),
               surface: Colors.white,
             ),
             textTheme: GoogleFonts.outfitTextTheme(ThemeData.light().textTheme),
           ),
           darkTheme: ThemeData(
             brightness: Brightness.dark,
-            primaryColor: Color(0xFF00E676), // A sleek vibrant green
+            primaryColor: const Color(0xFF00E676), // A sleek vibrant green
             scaffoldBackgroundColor: Colors.black,
-            colorScheme: ColorScheme.dark(
+            cardColor: const Color(0xFF1E1E1E),
+            colorScheme: const ColorScheme.dark(
               primary: Color(0xFF00E676),
               secondary: Color(0xFF1DE9B6),
               surface: Color(0xFF1E1E1E),
