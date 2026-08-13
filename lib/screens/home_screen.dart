@@ -1117,10 +1117,15 @@ class _BottomPlayer extends StatelessWidget {
                     final volume = snapshot.data ?? 1.0;
                     return Row(
                       children: [
-                        Icon(
-                          volume == 0 ? Icons.volume_off : Icons.volume_down,
-                          color: Colors.grey,
-                          size: 20,
+                        IconButton(
+                          icon: Icon(
+                            volume == 0 ? Icons.volume_off : Icons.volume_down,
+                            color: Colors.grey,
+                            size: 20,
+                          ),
+                          onPressed: () => provider.setVolume(
+                            (volume - 0.1).clamp(0.0, 1.0),
+                          ),
                         ),
                         Expanded(
                           child: Slider(
@@ -1131,10 +1136,15 @@ class _BottomPlayer extends StatelessWidget {
                             onChanged: provider.setVolume,
                           ),
                         ),
-                        const Icon(
-                          Icons.volume_up,
-                          color: Colors.grey,
-                          size: 20,
+                        IconButton(
+                          icon: const Icon(
+                            Icons.volume_up,
+                            color: Colors.grey,
+                            size: 20,
+                          ),
+                          onPressed: () => provider.setVolume(
+                            (volume + 0.1).clamp(0.0, 1.0),
+                          ),
                         ),
                       ],
                     );
