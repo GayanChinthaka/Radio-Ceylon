@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Radio Ceylon</string>
+    <string name="media_notification_channel_name">Radio Ceylon Playback</string>
+    <string name="media_notification_channel_desc">Playback controls for streaming radio</string>
+    <string name="alarm_channel_name">Radio Alarm</string>
+    <string name="alarm_channel_desc">Wake up alarm with Radio Ceylon</string>
+    <string name="update_channel_name">App Updates</string>
+    <string name="update_channel_desc">Notifies you when a new version of Radio Ceylon is released</string>
+    <string name="update_available_title">Update available</string>
+</resources>

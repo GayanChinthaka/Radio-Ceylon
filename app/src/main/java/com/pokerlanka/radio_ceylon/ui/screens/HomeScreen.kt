@@ -1,0 +1,348 @@
+package com.pokerlanka.radio_ceylon.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.Settings
+
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.pokerlanka.radio_ceylon.data.repository.ChannelLayout
+import com.pokerlanka.radio_ceylon.ui.components.ChannelCard
+import com.pokerlanka.radio_ceylon.ui.components.ChannelListItem
+import com.pokerlanka.radio_ceylon.ui.components.MiniPlayer
+import com.pokerlanka.radio_ceylon.ui.components.SleepTimerDialog
+import com.pokerlanka.radio_ceylon.ui.viewmodel.PlaybackStatus
+import com.pokerlanka.radio_ceylon.ui.viewmodel.RadioViewModel
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeScreen(
+    viewModel: RadioViewModel,
+    onNavigateToAlarm: () -> Unit,
+    onNavigateToRemoteControl: () -> Unit,
+    onNavigateToSettings: () -> Unit,
+    onNavigateToAbout: () -> Unit
+) {
+    val channels by viewModel.channels.collectAsState()
+    val favorites by viewModel.favoriteChannels.collectAsState()
+    val currentChannel by viewModel.currentPlayingChannel.collectAsState()
+    val playbackStatus by viewModel.playbackStatus.collectAsState()
+    val volume by viewModel.volume.collectAsState()
+    val sleepTimerSeconds by viewModel.sleepTimerSeconds.collectAsState()
+    val channelLayout by viewModel.channelLayout.collectAsState()
+    val gridColumns by viewModel.gridColumns.collectAsState()
+    val savedTabIndex by viewModel.lastTabIndex.collectAsState()
+
+    var selectedTabIndex by remember { mutableIntStateOf(savedTabIndex) }
+    var showMenu by remember { mutableStateOf(false) }
+    var showSleepTimerDialog by remember { mutableStateOf(false) }
+
+    // The stored tab arrives a frame or two after the first composition, so adopt it once.
+    var hasAdoptedSavedTab by remember { mutableStateOf(false) }
+    LaunchedEffect(savedTabIndex) {
+        if (!hasAdoptedSavedTab) {
+            selectedTabIndex = savedTabIndex
+            hasAdoptedSavedTab = true
+        }
+    }
+
+    fun selectTab(index: Int) {
+        selectedTabIndex = index
+        hasAdoptedSavedTab = true
+        viewModel.setLastTabIndex(index)
+    }
+
+    Scaffold(
+        topBar = {
+            Column {
+                TopAppBar(
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Radio,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text(
+                                text = "Radio Ceylon",
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.5.sp
+                                )
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background
+                    ),
+                    actions = {
+                        IconButton(onClick = { showSleepTimerDialog = true }) {
+                            Icon(
+                                imageVector = Icons.Default.Bedtime,
+                                contentDescription = "Sleep Timer",
+                                tint = if (sleepTimerSeconds != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                        IconButton(onClick = { showMenu = true }) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "Menu",
+                                tint = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showMenu,
+                            onDismissRequest = { showMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Remote Control") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Cast,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    onNavigateToRemoteControl()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Alarm") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Alarm,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    onNavigateToAlarm()
+                                }
+                            )
+
+                            DropdownMenuItem(
+                                text = { Text("Settings") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Settings,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    onNavigateToSettings()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("About") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Info,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    onNavigateToAbout()
+                                }
+                            )
+                        }
+                    }
+                )
+
+                // Tabs: All Channels vs Bookmarks
+                TabRow(
+                    selectedTabIndex = selectedTabIndex,
+                    containerColor = MaterialTheme.colorScheme.background,
+                    contentColor = MaterialTheme.colorScheme.primary,
+                    indicator = { tabPositions ->
+                        TabRowDefaults.SecondaryIndicator(
+                            modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTabIndex]),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                ) {
+                    Tab(
+                        selected = selectedTabIndex == 0,
+                        onClick = { selectTab(0) },
+                        text = {
+                            Text(
+                                text = "All Stations (${channels.size})",
+                                fontWeight = if (selectedTabIndex == 0) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    )
+                    Tab(
+                        selected = selectedTabIndex == 1,
+                        onClick = { selectTab(1) },
+                        text = {
+                            Text(
+                                text = "Favorites (${favorites.size})",
+                                fontWeight = if (selectedTabIndex == 1) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    )
+                }
+            }
+        },
+        containerColor = MaterialTheme.colorScheme.background
+    ) { paddingValues ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues)
+        ) {
+            val displayedList = if (selectedTabIndex == 0) channels else favorites
+
+            if (displayedList.isEmpty()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize().padding(32.dp)
+                ) {
+                    Text(
+                        text = if (selectedTabIndex == 1) "No favorite stations yet.\nTap the heart icon on any station to bookmark it!" else "No radio stations found.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                }
+            } else {
+                val listContentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 16.dp,
+                    bottom = if (currentChannel != null && playbackStatus != PlaybackStatus.IDLE) 100.dp else 24.dp
+                )
+
+                when (channelLayout) {
+                    ChannelLayout.GRID -> LazyVerticalGrid(
+                        columns = GridCells.Fixed(gridColumns),
+                        contentPadding = listContentPadding,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(displayedList, key = { it.id }) { channel ->
+                            ChannelCard(
+                                channel = channel,
+                                isPlaying = currentChannel?.id == channel.id,
+                                playbackStatus = playbackStatus,
+                                onCardClick = { viewModel.playChannel(channel) },
+                                onBookmarkClick = { viewModel.toggleBookmark(channel.id) }
+                            )
+                        }
+                    }
+
+                    ChannelLayout.LIST -> LazyColumn(
+                        contentPadding = listContentPadding,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(displayedList, key = { it.id }) { channel ->
+                            ChannelListItem(
+                                channel = channel,
+                                isPlaying = currentChannel?.id == channel.id,
+                                playbackStatus = playbackStatus,
+                                onCardClick = { viewModel.playChannel(channel) },
+                                onBookmarkClick = { viewModel.toggleBookmark(channel.id) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Bottom Mini Player Bar
+            AnimatedVisibility(
+                visible = currentChannel != null && playbackStatus != PlaybackStatus.IDLE,
+                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(16.dp)
+            ) {
+                val activeChannel = currentChannel
+                if (activeChannel != null) {
+                    MiniPlayer(
+                        currentChannel = activeChannel,
+                        playbackStatus = playbackStatus,
+                        volume = volume,
+                        sleepTimerSeconds = sleepTimerSeconds,
+                        onPlayPauseClick = {
+                            viewModel.stopPlayback()
+                        },
+                        onVolumeChange = { viewModel.setVolume(it) }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showSleepTimerDialog) {
+        SleepTimerDialog(
+            activeTimerSeconds = sleepTimerSeconds,
+            onSetMinutes = { viewModel.startSleepTimer(it) },
+            onCancelTimer = { viewModel.cancelSleepTimer() },
+            onDismiss = { showSleepTimerDialog = false }
+        )
+    }
+}

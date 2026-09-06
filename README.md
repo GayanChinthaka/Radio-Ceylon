@@ -1,17 +1,42 @@
-# radio_ceylon
+# Radio Ceylon 📻
 
-A new Flutter project.
+A modern, native Android radio streaming application built with **Kotlin** and **Jetpack Compose** (Material 3).
 
-## Getting Started
+## ✨ Features
 
-This project is a starting point for a Flutter application.
+- **Live Streaming**: Stream Sri Lankan radio stations with low latency and high quality audio playback powered by Media3 ExoPlayer.
+- **Background Playback & Media Notification**: Seamless playback in background with system lock screen controls and MediaSession integration.
+- **Sleep Timer & Alarm**: Set sleep timer to automatically stop playback, and alarm scheduler to wake up to your favorite station.
+- **Channel Customization & Management**:
+  - Add, edit, or delete any radio station.
+  - Smooth multi-item drag & drop channel reordering with haptic feedback.
+  - Restore default stations at any time.
+- **Remote Control**: Host and client synchronization over local network to control playback from another device.
+- **Modern UI**: Full Material 3 dynamic themes, custom color accents, Grid & List layout switching, and responsive design.
 
-A few resources to get you started if this is your first Flutter project:
+## 🛠️ Tech Stack
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+- **Language**: Kotlin 2.0+
+- **UI Framework**: Jetpack Compose with Material 3
+- **Audio Engine**: AndroidX Media3 (ExoPlayer, MediaSession)
+- **Architecture**: MVVM with Kotlin Coroutines & StateFlow
+- **Persistence**: Jetpack DataStore Preferences
+- **Image Loading**: Coil Compose
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+## 🚀 Building the Project
+
+### Prerequisites
+- Android Studio Ladybug or later
+- JDK 21
+- Android SDK Platform 35
+
+### Build Commands
+```bash
+# Build Debug APK
+./gradlew assembleDebug
+
+# Build Release APK
+./gradlew assembleRelease
+```
+The generated release APK will be located at:
+`app/build/outputs/apk/release/app-release.apk`
