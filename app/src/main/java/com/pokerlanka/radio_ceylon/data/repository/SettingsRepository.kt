@@ -55,7 +55,7 @@ class SettingsRepository(private val context: Context) {
         val CHANNEL_LAYOUT = stringPreferencesKey("channel_layout")
         val GRID_COLUMNS = intPreferencesKey("grid_columns")
         val LAST_TAB_INDEX = intPreferencesKey("last_tab_index")
-        val ACCENT_CACHE = stringPreferencesKey("channel_accent_cache")
+        val ACCENT_CACHE = stringPreferencesKey("channel_accent_cache_v4")
 
         val STREAM_QUALITY = stringPreferencesKey("stream_quality")
         val AUTO_RECONNECT = booleanPreferencesKey("audio_auto_reconnect")

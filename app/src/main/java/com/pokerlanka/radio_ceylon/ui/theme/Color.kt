@@ -10,62 +10,63 @@ enum class ThemeAccent(
 ) {
     GREEN(
         title = "Neon Green",
-        primaryDark = Color(0xFF00E676),
+        primaryDark = Color(0xFF22C55E),
         primaryLight = Color(0xFF008A4B),
-        secondary = Color(0xFF1DE9B6)
+        secondary = Color(0xFF34D399)
     ),
     DYNAMIC(
         title = "Dynamic",
-        primaryDark = Color(0xFF00E676),
+        primaryDark = Color(0xFF22C55E),
         primaryLight = Color(0xFF008A4B),
-        secondary = Color(0xFF1DE9B6)
+        secondary = Color(0xFF34D399)
     ),
     CYAN(
         title = "Cyan",
-        primaryDark = Color(0xFF00E5FF),
+        primaryDark = Color(0xFF38BDF8),
         primaryLight = Color(0xFF0097A7),
-        secondary = Color(0xFF18FFFF)
+        secondary = Color(0xFF7DD3FC)
     ),
     BLUE(
         title = "Blue",
-        primaryDark = Color(0xFF448AFF),
+        primaryDark = Color(0xFF60A5FA),
         primaryLight = Color(0xFF1976D2),
-        secondary = Color(0xFF82B1FF)
+        secondary = Color(0xFF93C5FD)
     ),
     PURPLE(
         title = "Purple",
-        primaryDark = Color(0xFFE040FB),
+        primaryDark = Color(0xFFC084FC),
         primaryLight = Color(0xFF7B1FA2),
-        secondary = Color(0xFFEA80FC)
+        secondary = Color(0xFFE9D5FF)
     ),
     ORANGE(
         title = "Orange",
-        primaryDark = Color(0xFFFF6D00),
+        primaryDark = Color(0xFFFB923C),
         primaryLight = Color(0xFFE65100),
-        secondary = Color(0xFFFF9E80)
+        secondary = Color(0xFFFDBA74)
     ),
     RED(
         title = "Red",
-        primaryDark = Color(0xFFFF1744),
+        primaryDark = Color(0xFFF87171),
         primaryLight = Color(0xFFD50000),
-        secondary = Color(0xFFFF5252)
+        secondary = Color(0xFFFCA5A5)
     ),
     AMBER(
         title = "Amber",
-        primaryDark = Color(0xFFFFD600),
+        primaryDark = Color(0xFFFBBF24),
         primaryLight = Color(0xFFFFAB00),
-        secondary = Color(0xFFFFE57F)
+        secondary = Color(0xFFFDE68A)
     )
 }
 
-// Pure Black Dark Palette (matches original Flutter app 1:1)
-val DarkBackground = Color(0xFF000000)
-val DarkSurface = Color(0xFF1E1E1E)
-val DarkSurfaceVariant = Color(0xFF1E1E1E)
-val DarkCard = Color(0xFF1E1E1E)
-val DarkOnBackground = Color(0xFFFFFFFF)
-val DarkOnSurface = Color(0xFFFFFFFF)
-val DarkOnSurfaceVariant = Color(0xFF9E9EA8)
+// Deep Charcoal Dark Palette (Material Design 3 / Modern Dark Mode Standard)
+// Eliminates high-contrast glare, eye fatigue, and visual vibration
+val DarkBackground = Color(0xFF121214)
+val DarkSurface = Color(0xFF1C1C20)
+val DarkSurfaceVariant = Color(0xFF26262C)
+val DarkCard = Color(0xFF1C1C20)
+val DarkOnBackground = Color(0xFFEDEDF2)
+val DarkOnSurface = Color(0xFFE8E8EE)
+val DarkOnSurfaceVariant = Color(0xFFA2A2AE)
 
 // Light Palette (matches original Flutter app 1:1)
 val LightBackground = Color(0xFFF5F5F7)

@@ -40,3 +40,27 @@ A modern, native Android radio streaming application built with **Kotlin** and *
 ```
 The generated release APK will be located at:
 `app/build/outputs/apk/release/app-release.apk`
+
+## 📦 CI/CD & Automated Releases
+
+This project uses **GitHub Actions** to automatically build and release the native Android APK.
+
+### Creating a New Release via Git Tag
+
+Whenever a version tag matching `v*` (e.g., `v2.0.0`) is pushed to GitHub, the workflow automatically compiles the release APK and creates a new GitHub Release with the APK attached.
+
+```bash
+# 1. Create an annotated tag (must start with 'v')
+git tag -a v2.0.0 -m "Radio Ceylon v2.0.0 Release"
+
+# 2. Push the tag to GitHub
+git push origin v2.0.0
+```
+
+### Manual Trigger (Workflow Dispatch)
+
+You can also trigger a release build manually from the GitHub web interface:
+1. Navigate to the **Actions** tab in the repository.
+2. Select **Build & Release Android APK** from the left sidebar.
+3. Click **Run workflow**, enter the release tag (e.g., `v2.0.0`), and click **Run workflow**.
+
