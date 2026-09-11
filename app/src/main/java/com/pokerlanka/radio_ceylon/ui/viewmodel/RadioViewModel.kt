@@ -30,6 +30,7 @@ import com.pokerlanka.radio_ceylon.ui.theme.ChannelColorExtractor
 import com.pokerlanka.radio_ceylon.ui.theme.ThemeAccent
 import com.pokerlanka.radio_ceylon.ui.theme.asReadableAccent
 import com.pokerlanka.radio_ceylon.remote.RemoteControlManager
+import com.pokerlanka.radio_ceylon.remote.RemoteRole
 import com.pokerlanka.radio_ceylon.remote.RemoteState
 import com.pokerlanka.radio_ceylon.service.RadioMediaLibraryService
 import com.pokerlanka.radio_ceylon.service.SleepTimerManager
@@ -163,6 +164,27 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         initMediaController()
         // Silently pick a previous pairing back up; must not block anything on the UI thread.
         remoteControlManager.restoreSession()
+
+        // Synchronize remote controller state to local UI observables when acting as Controller
+        viewModelScope.launch {
+            remoteControlManager.state.collect { rState ->
+                if (rState.role == RemoteRole.CONTROLLER && rState.isConnected) {
+                    _volume.value = rState.remoteVolume
+                    _playbackStatus.value = if (rState.remoteIsPlaying) PlaybackStatus.PLAYING else PlaybackStatus.IDLE
+                    val targetId = rState.remoteCurrentChannelId
+                    if (targetId == null) {
+                        _currentPlayingChannel.value = null
+                    } else {
+                        val all = channelRepository.getChannelsOnce()
+                        val channel = all.firstOrNull { it.id == targetId }
+                            ?: rState.remoteChannels.firstOrNull { it.id == targetId }
+                        _currentPlayingChannel.value = channel
+                        if (channel != null) refreshDynamicAccent(channel)
+                    }
+                }
+            }
+        }
+
         viewModelScope.launch {
             // Warm the in-memory cache so a relaunch shows the right accent without a round trip.
             settingsRepository.getAccentCache().forEach { (id, argb) ->
@@ -267,6 +289,16 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playChannel(channel: Channel) {
+        val rState = remoteState.value
+        if (rState.role == RemoteRole.CONTROLLER && rState.isConnected) {
+            if (_currentPlayingChannel.value?.id == channel.id && _playbackStatus.value == PlaybackStatus.PLAYING) {
+                remoteControlManager.sendRemoteStop()
+            } else {
+                remoteControlManager.sendRemotePlay(channel.id)
+            }
+            return
+        }
+
         val controller = mediaController ?: return
 
         if (_currentPlayingChannel.value?.id == channel.id &&
@@ -302,6 +334,11 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopPlayback() {
+        val rState = remoteState.value
+        if (rState.role == RemoteRole.CONTROLLER && rState.isConnected) {
+            remoteControlManager.sendRemoteStop()
+            return
+        }
         mediaController?.stop()
         mediaController?.clearMediaItems()
         _playbackStatus.value = PlaybackStatus.IDLE
@@ -310,6 +347,12 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setVolume(vol: Float) {
         val clamped = vol.coerceIn(0.0f, 1.0f)
+        val rState = remoteState.value
+        if (rState.role == RemoteRole.CONTROLLER && rState.isConnected) {
+            _volume.value = clamped
+            remoteControlManager.sendRemoteVolume(clamped)
+            return
+        }
         _volume.value = clamped
         mediaController?.volume = clamped
         remoteControlManager.broadcastHostSync()

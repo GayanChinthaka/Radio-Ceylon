@@ -99,6 +99,7 @@ fun HomeScreen(
     val channelLayout by viewModel.channelLayout.collectAsState()
     val gridColumns by viewModel.gridColumns.collectAsState()
     val savedTabIndex by viewModel.lastTabIndex.collectAsState()
+    val remoteState by viewModel.remoteState.collectAsState()
 
     var selectedTabIndex by remember { mutableIntStateOf(savedTabIndex) }
     var showMenu by remember { mutableStateOf(false) }
@@ -125,21 +126,40 @@ fun HomeScreen(
             Column {
                 TopAppBar(
                     title = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.Radio,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(24.dp)
-                            )
-                            Spacer(modifier = Modifier.size(8.dp))
-                            Text(
-                                text = "Radio Ceylon",
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.5.sp
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Radio,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(24.dp)
                                 )
-                            )
+                                Spacer(modifier = Modifier.size(8.dp))
+                                Text(
+                                    text = "Radio Ceylon",
+                                    style = MaterialTheme.typography.titleLarge.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.5.sp
+                                    )
+                                )
+                            }
+                            if (remoteState.role == com.pokerlanka.radio_ceylon.remote.RemoteRole.CONTROLLER && remoteState.isConnected) {
+                                Text(
+                                    text = "Controlling ${remoteState.peerDeviceName ?: "remote device"}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Normal
+                                    )
+                                )
+                            } else if (remoteState.role == com.pokerlanka.radio_ceylon.remote.RemoteRole.HOST && remoteState.isConnected) {
+                                Text(
+                                    text = "${remoteState.peerDeviceName ?: "A device"} connected",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Normal
+                                    )
+                                )
+                            }
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -291,11 +311,13 @@ fun HomeScreen(
                     )
                 }
             } else {
+                val isPlayingAny = currentChannel != null && playbackStatus != PlaybackStatus.IDLE
+                val isRemoteControlling = remoteState.role == com.pokerlanka.radio_ceylon.remote.RemoteRole.CONTROLLER && remoteState.isConnected
                 val listContentPadding = PaddingValues(
                     start = 16.dp,
                     end = 16.dp,
                     top = 16.dp,
-                    bottom = if (currentChannel != null && playbackStatus != PlaybackStatus.IDLE) 100.dp else 24.dp
+                    bottom = if (isPlayingAny) 140.dp else 24.dp
                 )
 
                 when (channelLayout) {
@@ -312,7 +334,8 @@ fun HomeScreen(
                                 isPlaying = currentChannel?.id == channel.id,
                                 playbackStatus = playbackStatus,
                                 onCardClick = { viewModel.playChannel(channel) },
-                                onBookmarkClick = { viewModel.toggleBookmark(channel.id) }
+                                onBookmarkClick = { viewModel.toggleBookmark(channel.id) },
+                                isRemoteControlling = isRemoteControlling
                             )
                         }
                     }
@@ -335,14 +358,12 @@ fun HomeScreen(
                 }
             }
 
-            // Bottom Mini Player Bar
+            // Bottom Mini Player Bar (docked edge-to-edge with 30dp top corners matching Flutter)
             AnimatedVisibility(
                 visible = currentChannel != null && playbackStatus != PlaybackStatus.IDLE,
                 enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
                 exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(16.dp)
+                modifier = Modifier.align(Alignment.BottomCenter)
             ) {
                 val activeChannel = currentChannel
                 if (activeChannel != null) {
@@ -354,7 +375,8 @@ fun HomeScreen(
                         onPlayPauseClick = {
                             viewModel.stopPlayback()
                         },
-                        onVolumeChange = { viewModel.setVolume(it) }
+                        onVolumeChange = { viewModel.setVolume(it) },
+                        onSleepTimerClick = { showSleepTimerDialog = true }
                     )
                 }
             }

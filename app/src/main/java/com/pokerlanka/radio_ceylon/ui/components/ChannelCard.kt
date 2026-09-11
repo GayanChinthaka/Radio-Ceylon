@@ -61,7 +61,8 @@ fun ChannelCard(
     playbackStatus: PlaybackStatus,
     onCardClick: () -> Unit,
     onBookmarkClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isRemoteControlling: Boolean = false
 ) {
     val isActivelyPlaying = isPlaying && playbackStatus == PlaybackStatus.PLAYING
     val primaryColor = MaterialTheme.colorScheme.primary
@@ -82,7 +83,7 @@ fun ChannelCard(
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant
+            containerColor = MaterialTheme.colorScheme.surface
         ),
         elevation = CardDefaults.cardElevation(
             defaultElevation = if (isPlaying) 6.dp else 2.dp
@@ -201,20 +202,22 @@ fun ChannelCard(
                 }
             }
 
-            // Bookmark Heart Button in top-end corner
-            IconButton(
-                onClick = onBookmarkClick,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .size(32.dp)
-            ) {
-                Icon(
-                    imageVector = if (channel.isBookmarked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                    contentDescription = "Bookmark",
-                    tint = if (channel.isBookmarked) Color(0xFFFF4081) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                    modifier = Modifier.size(18.dp)
-                )
+            // Bookmark Heart Button in top-end corner (hidden during Remote Control session matching Flutter)
+            if (!isRemoteControlling) {
+                IconButton(
+                    onClick = onBookmarkClick,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = if (channel.isBookmarked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                        contentDescription = "Bookmark",
+                        tint = if (channel.isBookmarked) Color(0xFFFF4081) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }

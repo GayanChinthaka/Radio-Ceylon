@@ -10,15 +10,15 @@ enum class ThemeAccent(
 ) {
     GREEN(
         title = "Neon Green",
-        primaryDark = Color(0xFF22C55E),
-        primaryLight = Color(0xFF008A4B),
-        secondary = Color(0xFF34D399)
+        primaryDark = Color(0xFF00E676), // Flutter exact vibrant sleek green
+        primaryLight = Color(0xFF008A4B), // Flutter exact emerald green
+        secondary = Color(0xFF1DE9B6)    // Flutter exact secondary
     ),
     DYNAMIC(
         title = "Dynamic",
-        primaryDark = Color(0xFF22C55E),
+        primaryDark = Color(0xFF00E676),
         primaryLight = Color(0xFF008A4B),
-        secondary = Color(0xFF34D399)
+        secondary = Color(0xFF1DE9B6)
     ),
     CYAN(
         title = "Cyan",
@@ -58,17 +58,16 @@ enum class ThemeAccent(
     )
 }
 
-// Deep Charcoal Dark Palette (Material Design 3 / Modern Dark Mode Standard)
-// Eliminates high-contrast glare, eye fatigue, and visual vibration
-val DarkBackground = Color(0xFF121214)
-val DarkSurface = Color(0xFF1C1C20)
-val DarkSurfaceVariant = Color(0xFF26262C)
-val DarkCard = Color(0xFF1C1C20)
-val DarkOnBackground = Color(0xFFEDEDF2)
-val DarkOnSurface = Color(0xFFE8E8EE)
-val DarkOnSurfaceVariant = Color(0xFFA2A2AE)
+// Dark Palette - Matches original Flutter 1:1 (Pure OLED black background, 0xFF1E1E1E cards)
+val DarkBackground = Color(0xFF000000)
+val DarkSurface = Color(0xFF1E1E1E)
+val DarkSurfaceVariant = Color(0xFF262626)
+val DarkCard = Color(0xFF1E1E1E)
+val DarkOnBackground = Color(0xFFFFFFFF)
+val DarkOnSurface = Color(0xFFFFFFFF)
+val DarkOnSurfaceVariant = Color(0xFFB0B0B0)
 
-// Light Palette (matches original Flutter app 1:1)
+// Light Palette - Matches original Flutter 1:1
 val LightBackground = Color(0xFFF5F5F7)
 val LightSurface = Color(0xFFFFFFFF)
 val LightSurfaceVariant = Color(0xFFFFFFFF)
