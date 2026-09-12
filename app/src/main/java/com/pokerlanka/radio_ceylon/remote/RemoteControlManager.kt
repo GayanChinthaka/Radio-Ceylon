@@ -77,12 +77,16 @@ class RemoteControlManager(
         private val KEY_SESSION_ROLE = stringPreferencesKey("remote_session_role")
         private val KEY_SESSION_CODE = stringPreferencesKey("remote_session_code")
         private val KEY_SESSION_PEER = stringPreferencesKey("remote_session_peer")
+        private val KEY_SESSION_HOST_IP = stringPreferencesKey("remote_session_host_ip")
     }
 
     private val scope = CoroutineScope(Dispatchers.IO + Job())
 
     private val _state = MutableStateFlow(RemoteState())
     val state: StateFlow<RemoteState> = _state.asStateFlow()
+
+    private var lastConnectedHostIp: String? = null
+    private var reconnectJob: Job? = null
 
     // Host resources
     private var hostUdpSocket: DatagramSocket? = null
@@ -332,44 +336,130 @@ class RemoteControlManager(
      * [silent] is used by session restore: a background reconnect that cannot find the host should
      * leave the screen clean rather than greet the user with an error they did not ask for.
      */
+    /**
+     * [silent] is used by session restore: a background reconnect that cannot find the host should
+     * leave the screen clean rather than greet the user with an error they did not ask for.
+     */
     fun connectToHost(code: String, silent: Boolean = false) {
-        stopAll()
+        reconnectJob?.cancel()
+        reconnectJob = null
+
+        stopAll(keepRoleState = true)
         acquireMulticastLock()
 
+        val previousPeer = _state.value.peerDeviceName
         _state.value = RemoteState(
             role = RemoteRole.CONTROLLER,
             isConnecting = true,
             pairingCode = code,
+            peerDeviceName = previousPeer,
             errorMessage = null
         )
 
         controllerJob = scope.launch(Dispatchers.IO) {
             try {
-                // 1. Discover Host via 4-burst UDP broadcast loop (matching Flutter)
-                val hostInfo = discoverHostViaUdp(code)
-                if (hostInfo == null) {
-                    if (silent) {
-                        _state.value = RemoteState()
-                    } else {
-                        _state.value = _state.value.copy(
-                            isConnecting = false,
-                            errorMessage = "Could not find host device on Wi-Fi. Check the 6-digit code and make sure both phones are on the same Wi-Fi network."
-                        )
+                // 1. Try direct connect to last known IP if available (fast unicast)
+                var connectedDirectly = false
+                val knownIp = lastConnectedHostIp ?: try {
+                    context.dataStore.data.first()[KEY_SESSION_HOST_IP]
+                } catch (_: Exception) { null }
+
+                if (!knownIp.isNullOrBlank()) {
+                    Log.d(TAG, "Attempting direct unicast connection to $knownIp:$CONTROL_PORT")
+                    val directSuccess = tryDirectConnect(knownIp, CONTROL_PORT, code)
+                    if (directSuccess) {
+                        connectedDirectly = true
                     }
-                    return@launch
                 }
 
-                // 2. Connect via WebSocket (OkHttp client to RFC-6455 host server)
-                connectControllerWebSocket(hostInfo.first, hostInfo.second, code)
+                if (!connectedDirectly) {
+                    // 2. Discover Host via 4-burst UDP broadcast loop (matching Flutter)
+                    val hostInfo = discoverHostViaUdp(code)
+                    if (hostInfo == null) {
+                        if (silent) {
+                            scheduleAutoReconnect(code)
+                        } else {
+                            _state.value = _state.value.copy(
+                                isConnecting = false,
+                                errorMessage = "Could not find host device on Wi-Fi. Check the 6-digit code and make sure both phones are on the same Wi-Fi network."
+                            )
+                        }
+                        return@launch
+                    }
+
+                    // 3. Connect via WebSocket (OkHttp client to RFC-6455 host server)
+                    lastConnectedHostIp = hostInfo.first
+                    connectControllerWebSocket(hostInfo.first, hostInfo.second, code)
+                }
             } catch (e: Exception) {
-                _state.value = if (silent) {
-                    RemoteState()
+                if (silent) {
+                    scheduleAutoReconnect(code)
                 } else {
-                    _state.value.copy(
+                    _state.value = _state.value.copy(
                         isConnecting = false,
                         errorMessage = "Connection error: ${e.message}"
                     )
                 }
+            }
+        }
+    }
+
+    private suspend fun tryDirectConnect(hostIp: String, port: Int, code: String): Boolean = withContext(Dispatchers.IO) {
+        val authCompleter = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        try {
+            val request = Request.Builder().url("ws://$hostIp:$port").build()
+            val ws = okHttpClient.newWebSocket(request, object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    val authPayload = """{"type":"auth","code":"$code","deviceName":${json.encodeToString(Build.MODEL)}}"""
+                    webSocket.send(authPayload)
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    try {
+                        val root = json.parseToJsonElement(text).jsonObject
+                        val type = root["type"]?.jsonPrimitive?.content
+                        if (type == "auth_ok") {
+                            controllerWebSocket = webSocket
+                            lastConnectedHostIp = hostIp
+                            authCompleter.complete(true)
+                            handleControllerIncomingMessage(text)
+                        } else if (type == "auth_fail") {
+                            authCompleter.complete(false)
+                            handleControllerIncomingMessage(text)
+                        } else {
+                            handleControllerIncomingMessage(text)
+                        }
+                    } catch (_: Exception) {
+                        authCompleter.complete(false)
+                    }
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    authCompleter.complete(false)
+                }
+            })
+
+            val connected = kotlinx.coroutines.withTimeoutOrNull(2000) {
+                authCompleter.await()
+            } ?: false
+
+            if (!connected) {
+                ws.cancel()
+            }
+            connected
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun scheduleAutoReconnect(code: String) {
+        if (_state.value.role != RemoteRole.CONTROLLER) return
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            kotlinx.coroutines.delay(3500)
+            if (_state.value.role == RemoteRole.CONTROLLER && !_state.value.isConnected) {
+                Log.d(TAG, "Executing auto-reconnect to host...")
+                connectToHost(code, silent = true)
             }
         }
     }
@@ -382,7 +472,7 @@ class RemoteControlManager(
                 soTimeout = 800
             }
 
-            val payload = """{"type":"discover","code":"$code","deviceName":"${Build.MODEL}"}""".toByteArray(StandardCharsets.UTF_8)
+            val payload = """{"type":"discover","code":"$code","deviceName":${json.encodeToString(Build.MODEL)}}""".toByteArray(StandardCharsets.UTF_8)
 
             // Gather all broadcast addresses
             val broadcastAddresses = mutableSetOf<InetAddress>()
@@ -462,13 +552,14 @@ class RemoteControlManager(
     }
 
     private fun connectControllerWebSocket(hostIp: String, port: Int, code: String) {
+        lastConnectedHostIp = hostIp
         val request = Request.Builder()
             .url("ws://$hostIp:$port")
             .build()
 
         controllerWebSocket = okHttpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                val authPayload = """{"type":"auth","code":"$code","deviceName":"${Build.MODEL}"}"""
+                val authPayload = """{"type":"auth","code":"$code","deviceName":${json.encodeToString(Build.MODEL)}}"""
                 webSocket.send(authPayload)
             }
 
@@ -479,21 +570,25 @@ class RemoteControlManager(
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Log.w(TAG, "Controller WS connection failed: ${t.message}")
                 scope.launch(Dispatchers.Main) {
-                    _state.value = _state.value.copy(
-                        isConnecting = false,
-                        isConnected = false,
-                        errorMessage = "Disconnected from host: ${t.message}"
-                    )
+                    if (_state.value.role == RemoteRole.CONTROLLER) {
+                        _state.value = _state.value.copy(
+                            isConnecting = true,
+                            isConnected = false
+                        )
+                        _state.value.pairingCode?.let { scheduleAutoReconnect(it) }
+                    }
                 }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 scope.launch(Dispatchers.Main) {
-                    _state.value = _state.value.copy(
-                        isConnecting = false,
-                        isConnected = false,
-                        errorMessage = "Host closed session"
-                    )
+                    if (_state.value.role == RemoteRole.CONTROLLER) {
+                        _state.value = _state.value.copy(
+                            isConnecting = true,
+                            isConnected = false
+                        )
+                        _state.value.pairingCode?.let { scheduleAutoReconnect(it) }
+                    }
                 }
             }
         })
@@ -504,6 +599,8 @@ class RemoteControlManager(
             val root = json.parseToJsonElement(msgStr).jsonObject
             when (root["type"]?.jsonPrimitive?.content) {
                 "auth_ok" -> {
+                    reconnectJob?.cancel()
+                    reconnectJob = null
                     val peerName = root["deviceName"]?.jsonPrimitive?.content ?: "Radio Ceylon Host"
                     scope.launch(Dispatchers.Main) {
                         _state.value = _state.value.copy(
@@ -513,8 +610,9 @@ class RemoteControlManager(
                             errorMessage = null
                         )
                     }
-                    _state.value.pairingCode?.let {
-                        persistSession(RemoteRole.CONTROLLER, it, peerName)
+                    val code = _state.value.pairingCode
+                    if (code != null) {
+                        persistSession(RemoteRole.CONTROLLER, code, peerName, lastConnectedHostIp)
                     }
                 }
                 "auth_fail" -> {
@@ -528,7 +626,12 @@ class RemoteControlManager(
                     }
                 }
                 "sync" -> {
-                    val curId = root["currentChannelId"]?.jsonPrimitive?.content
+                    val rawCurId = root["currentChannelId"]
+                    val curId = if (rawCurId == null || rawCurId is kotlinx.serialization.json.JsonNull) {
+                        null
+                    } else {
+                        rawCurId.jsonPrimitive.content
+                    }
                     val isPlaying = root["isPlaying"]?.jsonPrimitive?.booleanOrNull ?: false
                     val vol = root["volume"]?.jsonPrimitive?.doubleOrNull?.toFloat() ?: 1.0f
 
@@ -539,7 +642,12 @@ class RemoteControlManager(
                         val id = obj["id"]?.jsonPrimitive?.content ?: ""
                         val name = obj["name"]?.jsonPrimitive?.content ?: ""
                         val url = obj["url"]?.jsonPrimitive?.content ?: ""
-                        val logo = obj["logo"]?.jsonPrimitive?.content
+                        val rawLogo = obj["logo"]
+                        val logo = if (rawLogo == null || rawLogo is kotlinx.serialization.json.JsonNull) {
+                            null
+                        } else {
+                            rawLogo.jsonPrimitive.content
+                        }
                         val isBookmarked = obj["isBookmarked"]?.jsonPrimitive?.booleanOrNull ?: false
                         if (id.isNotEmpty() && name.isNotEmpty()) {
                             chList.add(Channel(id, name, url, logo, isBookmarked))
@@ -549,7 +657,7 @@ class RemoteControlManager(
                     scope.launch(Dispatchers.Main) {
                         _state.value = _state.value.copy(
                             remoteChannels = if (chList.isNotEmpty()) chList else _state.value.remoteChannels,
-                            remoteCurrentChannelId = curId,
+                            remoteCurrentChannelId = if (isPlaying) curId else null,
                             remoteIsPlaying = isPlaying,
                             remoteVolume = vol
                         )
@@ -580,13 +688,14 @@ class RemoteControlManager(
     // SESSION PERSISTENCE
     // =========================================================================
 
-    private fun persistSession(role: RemoteRole, code: String, peerName: String? = null) {
+    private fun persistSession(role: RemoteRole, code: String, peerName: String? = null, hostIp: String? = null) {
         scope.launch {
             try {
                 context.dataStore.edit { preferences ->
                     preferences[KEY_SESSION_ROLE] = role.name
                     preferences[KEY_SESSION_CODE] = code
                     if (peerName != null) preferences[KEY_SESSION_PEER] = peerName
+                    if (hostIp != null) preferences[KEY_SESSION_HOST_IP] = hostIp
                 }
             } catch (_: Exception) {}
         }
@@ -599,6 +708,7 @@ class RemoteControlManager(
                     preferences.remove(KEY_SESSION_ROLE)
                     preferences.remove(KEY_SESSION_CODE)
                     preferences.remove(KEY_SESSION_PEER)
+                    preferences.remove(KEY_SESSION_HOST_IP)
                 }
             } catch (_: Exception) {}
         }
@@ -615,9 +725,23 @@ class RemoteControlManager(
             }
 
             val code = preferences[KEY_SESSION_CODE] ?: return@launch
+            val peer = preferences[KEY_SESSION_PEER]
+            val hostIp = preferences[KEY_SESSION_HOST_IP]
+            lastConnectedHostIp = hostIp
+
             when (preferences[KEY_SESSION_ROLE]) {
-                RemoteRole.HOST.name -> startHosting(reuseCode = code)
-                RemoteRole.CONTROLLER.name -> connectToHost(code, silent = true)
+                RemoteRole.HOST.name -> {
+                    startHosting(reuseCode = code)
+                    if (peer != null) {
+                        _state.value = _state.value.copy(peerDeviceName = peer)
+                    }
+                }
+                RemoteRole.CONTROLLER.name -> {
+                    if (peer != null) {
+                        _state.value = _state.value.copy(peerDeviceName = peer)
+                    }
+                    connectToHost(code, silent = true)
+                }
             }
         }
     }
@@ -640,7 +764,10 @@ class RemoteControlManager(
         stopAll()
     }
 
-    fun stopAll() {
+    fun stopAll(keepRoleState: Boolean = false) {
+        reconnectJob?.cancel()
+        reconnectJob = null
+
         releaseMulticastLock()
         hostJob?.cancel()
         hostJob = null
@@ -663,6 +790,8 @@ class RemoteControlManager(
         } catch (_: Exception) {}
         controllerWebSocket = null
 
-        _state.value = RemoteState()
+        if (!keepRoleState) {
+            _state.value = RemoteState()
+        }
     }
 }

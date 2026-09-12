@@ -43,24 +43,35 @@ The generated release APK will be located at:
 
 ## 📦 CI/CD & Automated Releases
 
-This project uses **GitHub Actions** to automatically build and release the native Android APK.
+This project is configured with **GitHub Actions** (`.github/workflows/build_apk.yml`) to automatically build and publish the native Android Release APK.
 
-### Creating a New Release via Git Tag
+### 🏷️ Creating a New Release via Git Tag
 
-Whenever a version tag matching `v*` (e.g., `v2.0.0`) is pushed to GitHub, the workflow automatically compiles the release APK and creates a new GitHub Release with the APK attached.
+Whenever a new version tag (e.g. `v2.0.2` or `2.0.2`) is pushed to GitHub, the workflow automatically:
+1. Sets up JDK 21 and Gradle cache.
+2. Compiles the signed release APK via `./gradlew assembleRelease`.
+3. Renames the APK artifact to `RadioCeylon-<tag>.apk`.
+4. Creates a new **GitHub Release** and attaches the APK file with automated release notes.
+
+#### How to tag and trigger a release:
 
 ```bash
-# 1. Create an annotated tag (must start with 'v')
-git tag -a v2.0.0 -m "Radio Ceylon v2.0.0 Release"
+# 1. Commit any pending changes
+git add .
+git commit -m "chore: release v2.0.2"
 
-# 2. Push the tag to GitHub
-git push origin v2.0.0
+# 2. Create an annotated git tag
+git tag -a v2.0.2 -m "Radio Ceylon Release v2.0.2"
+
+# 3. Push the commit and the tag to GitHub
+git push origin main
+git push origin v2.0.2
 ```
 
-### Manual Trigger (Workflow Dispatch)
+### ⚙️ Manual Build Trigger (Workflow Dispatch)
 
-You can also trigger a release build manually from the GitHub web interface:
-1. Navigate to the **Actions** tab in the repository.
+You can also trigger a release build manually without pushing a tag:
+1. Go to the **Actions** tab in the GitHub repository.
 2. Select **Build & Release Android APK** from the left sidebar.
-3. Click **Run workflow**, enter the release tag (e.g., `v2.0.0`), and click **Run workflow**.
+3. Click **Run workflow**, specify the desired release tag (e.g., `v2.0.2`), and click **Run workflow**.
 

@@ -143,19 +143,29 @@ fun HomeScreen(
                                     )
                                 )
                             }
-                            if (remoteState.role == com.pokerlanka.radio_ceylon.remote.RemoteRole.CONTROLLER && remoteState.isConnected) {
+                            if (remoteState.role == com.pokerlanka.radio_ceylon.remote.RemoteRole.CONTROLLER) {
+                                val subtitle = if (remoteState.isConnected) {
+                                    "Controlling ${remoteState.peerDeviceName ?: "remote device"}"
+                                } else {
+                                    "Connecting to ${remoteState.peerDeviceName ?: "device"}..."
+                                }
                                 Text(
-                                    text = "Controlling ${remoteState.peerDeviceName ?: "remote device"}",
+                                    text = subtitle,
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        color = MaterialTheme.colorScheme.primary,
+                                        color = if (remoteState.isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                         fontWeight = FontWeight.Normal
                                     )
                                 )
-                            } else if (remoteState.role == com.pokerlanka.radio_ceylon.remote.RemoteRole.HOST && remoteState.isConnected) {
+                            } else if (remoteState.role == com.pokerlanka.radio_ceylon.remote.RemoteRole.HOST) {
+                                val subtitle = if (remoteState.isConnected) {
+                                    "${remoteState.peerDeviceName ?: "A device"} connected"
+                                } else {
+                                    "Host mode (Code: ${remoteState.pairingCode ?: ""})"
+                                }
                                 Text(
-                                    text = "${remoteState.peerDeviceName ?: "A device"} connected",
+                                    text = subtitle,
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        color = MaterialTheme.colorScheme.primary,
+                                        color = if (remoteState.isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                         fontWeight = FontWeight.Normal
                                     )
                                 )

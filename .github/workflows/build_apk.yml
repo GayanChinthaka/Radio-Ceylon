@@ -4,12 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release Tag (e.g. v2.0.0)'
+        description: 'Release Tag (e.g. v2.0.2)'
         required: false
-        default: 'v2.0.0'
+        default: 'v2.0.2'
   push:
     tags:
       - 'v*'
+      - '[0-9]+*'
 
 jobs:
   build:
@@ -35,12 +36,6 @@ jobs:
       - name: Build Release APK
         run: ./gradlew assembleRelease --no-daemon
 
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: radio-ceylon-v2-apk
-          path: app/build/outputs/apk/release/*.apk
-
       - name: Determine Tag Name
         id: tag_name
         run: |
@@ -49,8 +44,22 @@ jobs:
           elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
             echo "tag=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
           else
-            echo "tag=v2.0.0" >> $GITHUB_OUTPUT
+            echo "tag=v2.0.2" >> $GITHUB_OUTPUT
           fi
+
+      - name: Rename Release APK
+        run: |
+          TAG="${{ steps.tag_name.outputs.tag }}"
+          APK_DIR="app/build/outputs/apk/release"
+          if [ -f "$APK_DIR/app-release.apk" ]; then
+            cp "$APK_DIR/app-release.apk" "$APK_DIR/RadioCeylon-$TAG.apk"
+          fi
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: radio-ceylon-release-apk
+          path: app/build/outputs/apk/release/*.apk
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

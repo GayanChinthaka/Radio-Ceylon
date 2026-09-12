@@ -38,6 +38,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -84,8 +86,16 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
 
-    val channels: StateFlow<List<Channel>> = channelRepository.channelsFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val channels: StateFlow<List<Channel>> = combine(
+        channelRepository.channelsFlow,
+        remoteControlManager.state
+    ) { localChannels, rState ->
+        if (rState.role == RemoteRole.CONTROLLER && rState.isConnected && rState.remoteChannels.isNotEmpty()) {
+            rState.remoteChannels
+        } else {
+            localChannels
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val themeMode: StateFlow<ThemeMode> = settingsRepository.themeModeFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ThemeMode.DARK)
@@ -156,7 +166,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     private val _volume = MutableStateFlow(1.0f)
     val volume: StateFlow<Float> = _volume.asStateFlow()
 
-    val favoriteChannels: StateFlow<List<Channel>> = channelRepository.channelsFlow
+    val favoriteChannels: StateFlow<List<Channel>> = channels
         .map { list -> list.filter { it.isBookmarked } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -172,17 +182,31 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                     _volume.value = rState.remoteVolume
                     _playbackStatus.value = if (rState.remoteIsPlaying) PlaybackStatus.PLAYING else PlaybackStatus.IDLE
                     val targetId = rState.remoteCurrentChannelId
-                    if (targetId == null) {
+                    if (targetId == null || !rState.remoteIsPlaying) {
                         _currentPlayingChannel.value = null
                     } else {
-                        val all = channelRepository.getChannelsOnce()
+                        val all = rState.remoteChannels.ifEmpty { channelRepository.getChannelsOnce() }
                         val channel = all.firstOrNull { it.id == targetId }
-                            ?: rState.remoteChannels.firstOrNull { it.id == targetId }
                         _currentPlayingChannel.value = channel
                         if (channel != null) refreshDynamicAccent(channel)
                     }
                 }
             }
+        }
+
+        // Continuous sync broadcast on Host whenever playing channel, status, volume, or channels change
+        viewModelScope.launch {
+            combine(
+                _currentPlayingChannel,
+                _playbackStatus,
+                _volume,
+                channelRepository.channelsFlow
+            ) { _, _, _, _ ->
+                if (remoteControlManager.state.value.role == RemoteRole.HOST &&
+                    remoteControlManager.state.value.isConnected) {
+                    remoteControlManager.broadcastHostSync()
+                }
+            }.collect()
         }
 
         viewModelScope.launch {
@@ -343,6 +367,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         mediaController?.clearMediaItems()
         _playbackStatus.value = PlaybackStatus.IDLE
         _currentPlayingChannel.value = null
+        remoteControlManager.broadcastHostSync()
     }
 
     fun setVolume(vol: Float) {
@@ -362,6 +387,8 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     fun startRemoteHosting() = remoteControlManager.startHosting()
     fun refreshRemoteHostCode() = remoteControlManager.refreshHostCode()
     fun connectRemoteToHost(code: String) = remoteControlManager.connectToHost(code)
+    fun disconnectRemote() = remoteControlManager.stopAll()
+    fun stopAndForgetRemote() = remoteControlManager.stopAndForget()
     fun stopRemoteControl() = remoteControlManager.stopAndForget()
     fun onAppResumed() = remoteControlManager.onAppResumed()
     fun sendRemotePlay(channelId: String) = remoteControlManager.sendRemotePlay(channelId)
