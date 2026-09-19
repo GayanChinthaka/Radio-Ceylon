@@ -4,12 +4,14 @@ import android.app.Application
 import android.content.ComponentName
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
@@ -260,11 +262,15 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                 setupPlayerListener()
                 updatePlayerState()
             } catch (_: Exception) {}
-        }, { r -> r.run() })
+        }, ContextCompat.getMainExecutor(getApplication()))
     }
 
     private fun setupPlayerListener() {
         mediaController?.addListener(object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                updatePlayerState()
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 updatePlayerState()
             }
@@ -273,8 +279,16 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                 updatePlayerState()
             }
 
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                updatePlayerState()
+            }
+
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 updatePlayingChannelFromItem(mediaItem)
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                _playbackStatus.value = PlaybackStatus.ERROR
             }
         })
     }
@@ -282,17 +296,22 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     private fun updatePlayerState() {
         val controller = mediaController ?: return
         when {
-            controller.playbackState == Player.STATE_BUFFERING -> {
-                _playbackStatus.value = PlaybackStatus.BUFFERING
-                updatePlayingChannelFromItem(controller.currentMediaItem)
-            }
-            controller.isPlaying -> {
+            controller.isPlaying || (controller.playWhenReady && controller.playbackState == Player.STATE_READY) -> {
                 _playbackStatus.value = PlaybackStatus.PLAYING
                 updatePlayingChannelFromItem(controller.currentMediaItem)
             }
+            controller.playbackState == Player.STATE_BUFFERING && controller.playWhenReady -> {
+                _playbackStatus.value = PlaybackStatus.BUFFERING
+                updatePlayingChannelFromItem(controller.currentMediaItem)
+            }
+            controller.playerError != null -> {
+                _playbackStatus.value = PlaybackStatus.ERROR
+            }
             else -> {
                 _playbackStatus.value = PlaybackStatus.IDLE
-                _currentPlayingChannel.value = null
+                if (!controller.playWhenReady) {
+                    _currentPlayingChannel.value = null
+                }
             }
         }
         remoteControlManager.broadcastHostSync()
@@ -390,7 +409,10 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     fun disconnectRemote() = remoteControlManager.stopAll()
     fun stopAndForgetRemote() = remoteControlManager.stopAndForget()
     fun stopRemoteControl() = remoteControlManager.stopAndForget()
-    fun onAppResumed() = remoteControlManager.onAppResumed()
+    fun onAppResumed() {
+        remoteControlManager.onAppResumed()
+        updatePlayerState()
+    }
     fun sendRemotePlay(channelId: String) = remoteControlManager.sendRemotePlay(channelId)
     fun sendRemoteStop() = remoteControlManager.sendRemoteStop()
     fun sendRemoteVolume(vol: Float) = remoteControlManager.sendRemoteVolume(vol)

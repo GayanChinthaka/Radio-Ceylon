@@ -141,6 +141,7 @@ fun MiniPlayer(
                     val statusInfo = when (playbackStatus) {
                         PlaybackStatus.BUFFERING -> "Buffering..."
                         PlaybackStatus.PLAYING -> "Playing"
+                        PlaybackStatus.ERROR -> "Error loading stream"
                         else -> "Stopped"
                     }
                     Text(

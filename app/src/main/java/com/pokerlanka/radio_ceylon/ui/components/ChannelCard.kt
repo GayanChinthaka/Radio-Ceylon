@@ -191,6 +191,7 @@ fun ChannelCard(
                         text = when (playbackStatus) {
                             PlaybackStatus.BUFFERING -> "Buffering..."
                             PlaybackStatus.PLAYING -> "ON AIR"
+                            PlaybackStatus.ERROR -> "ERROR"
                             else -> "LIVE"
                         },
                         style = MaterialTheme.typography.bodySmall.copy(
