@@ -3,11 +3,13 @@ package com.pokerlanka.radio_ceylon.remote
 import android.content.Context
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.PowerManager
 import android.util.Log
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.pokerlanka.radio_ceylon.data.model.Channel
 import com.pokerlanka.radio_ceylon.data.repository.dataStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -103,27 +105,60 @@ class RemoteControlManager(
         .build()
 
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
-    private fun acquireMulticastLock() {
+    private fun acquireHostLocks() {
         try {
             val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             if (wifi != null) {
-                multicastLock = wifi.createMulticastLock("RadioCeylonUDP").apply {
-                    setReferenceCounted(true)
-                    acquire()
+                if (multicastLock == null) {
+                    multicastLock = wifi.createMulticastLock("RadioCeylonUDP").apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
+                } else if (multicastLock?.isHeld == false) {
+                    multicastLock?.acquire()
+                }
+
+                if (wifiLock == null) {
+                    @Suppress("DEPRECATION")
+                    wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "RadioCeylonHostWifi").apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
+                } else if (wifiLock?.isHeld == false) {
+                    wifiLock?.acquire()
+                }
+            }
+            val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm != null) {
+                if (wakeLock == null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RadioCeylon:RemoteHostWakeLock").apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
+                } else if (wakeLock?.isHeld == false) {
+                    wakeLock?.acquire()
                 }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Could not acquire MulticastLock: ${e.message}")
+            Log.w(TAG, "Could not acquire host locks: ${e.message}")
         }
     }
 
-    private fun releaseMulticastLock() {
+    private fun releaseHostLocks() {
         try {
-            multicastLock?.let {
-                if (it.isHeld) it.release()
-            }
+            multicastLock?.let { if (it.isHeld) it.release() }
             multicastLock = null
+        } catch (_: Exception) {}
+        try {
+            wifiLock?.let { if (it.isHeld) it.release() }
+            wifiLock = null
+        } catch (_: Exception) {}
+        try {
+            wakeLock?.let { if (it.isHeld) it.release() }
+            wakeLock = null
         } catch (_: Exception) {}
     }
 
@@ -137,7 +172,7 @@ class RemoteControlManager(
      */
     fun startHosting(reuseCode: String? = null) {
         stopAll()
-        acquireMulticastLock()
+        acquireHostLocks()
 
         val code = reuseCode ?: String.format("%06d", Random.nextInt(100000, 1000000))
         _state.value = RemoteState(
@@ -180,12 +215,7 @@ class RemoteControlManager(
                     val reqCode = root["code"]?.jsonPrimitive?.content
 
                     if (type == "discover" && reqCode == _state.value.pairingCode) {
-                        val isBusy = _state.value.isConnected
-                        val reply = if (isBusy) {
-                            """{"type":"discover_busy"}"""
-                        } else {
-                            """{"type":"discover_ack","port":$CONTROL_PORT,"deviceName":"${Build.MODEL}"}"""
-                        }
+                        val reply = """{"type":"discover_ack","port":$CONTROL_PORT,"deviceName":"${Build.MODEL}"}"""
                         val replyBytes = reply.toByteArray(StandardCharsets.UTF_8)
                         val replyPacket = DatagramPacket(replyBytes, replyBytes.size, packet.address, packet.port)
                         socket.send(replyPacket)
@@ -204,10 +234,6 @@ class RemoteControlManager(
             val server = object : WebSocketServer(InetSocketAddress(CONTROL_PORT)) {
                 override fun onOpen(conn: org.java_websocket.WebSocket, handshake: ClientHandshake) {
                     Log.d(TAG, "Host WS incoming connection from ${conn.remoteSocketAddress}")
-                    if (authenticatedHostClient != null && authenticatedHostClient != conn) {
-                        conn.send("""{"type":"auth_fail","reason":"busy"}""")
-                        conn.close(1000, "Host is busy with another controller")
-                    }
                 }
 
                 override fun onClose(conn: org.java_websocket.WebSocket, code: Int, reason: String, remote: Boolean) {
@@ -252,18 +278,20 @@ class RemoteControlManager(
             val root = json.parseToJsonElement(msgStr).jsonObject
             when (root["type"]?.jsonPrimitive?.content) {
                 "auth" -> {
-                    if (authenticatedHostClient != null && authenticatedHostClient != conn) {
-                        conn.send("""{"type":"auth_fail","reason":"busy"}""")
-                        conn.close(1000, "Busy")
-                        return
-                    }
                     val authCode = root["code"]?.jsonPrimitive?.content
                     val peerName = root["deviceName"]?.jsonPrimitive?.content ?: "Remote Controller"
                     if (authCode == _state.value.pairingCode) {
+                        if (authenticatedHostClient != null && authenticatedHostClient != conn) {
+                            Log.d(TAG, "Replacing existing host client with new reconnecting client")
+                            try {
+                                authenticatedHostClient?.close(1000, "Replaced by new controller session")
+                            } catch (_: Exception) {}
+                        }
                         authenticatedHostClient = conn
                         scope.launch(Dispatchers.Main) {
                             _state.value = _state.value.copy(
                                 isConnected = true,
+                                isConnecting = false,
                                 peerDeviceName = peerName
                             )
                         }
@@ -345,7 +373,7 @@ class RemoteControlManager(
         reconnectJob = null
 
         stopAll(keepRoleState = true)
-        acquireMulticastLock()
+        acquireHostLocks()
 
         val previousPeer = _state.value.peerDeviceName
         _state.value = RemoteState(
@@ -366,97 +394,55 @@ class RemoteControlManager(
 
                 if (!knownIp.isNullOrBlank()) {
                     Log.d(TAG, "Attempting direct unicast connection to $knownIp:$CONTROL_PORT")
-                    val directSuccess = tryDirectConnect(knownIp, CONTROL_PORT, code)
+                    val directSuccess = connectControllerWebSocket(knownIp, CONTROL_PORT, code, timeoutMs = 3000)
                     if (directSuccess) {
                         connectedDirectly = true
                     }
                 }
 
                 if (!connectedDirectly) {
-                    // 2. Discover Host via 4-burst UDP broadcast loop (matching Flutter)
+                    // 2. Discover Host via 4-burst UDP broadcast loop
                     val hostInfo = discoverHostViaUdp(code)
                     if (hostInfo == null) {
                         if (silent) {
                             scheduleAutoReconnect(code)
                         } else {
-                            _state.value = _state.value.copy(
-                                isConnecting = false,
-                                errorMessage = "Could not find host device on Wi-Fi. Check the 6-digit code and make sure both phones are on the same Wi-Fi network."
-                            )
+                            scope.launch(Dispatchers.Main) {
+                                _state.value = _state.value.copy(
+                                    isConnecting = false,
+                                    errorMessage = "Could not find host device on Wi-Fi. Check the 6-digit code and make sure both phones are on the same Wi-Fi network."
+                                )
+                            }
+                            scheduleAutoReconnect(code)
                         }
                         return@launch
                     }
 
-                    // 3. Connect via WebSocket (OkHttp client to RFC-6455 host server)
+                    // 3. Connect via WebSocket
                     lastConnectedHostIp = hostInfo.first
-                    connectControllerWebSocket(hostInfo.first, hostInfo.second, code)
+                    connectControllerWebSocket(hostInfo.first, hostInfo.second, code, timeoutMs = 5000)
                 }
             } catch (e: Exception) {
                 if (silent) {
                     scheduleAutoReconnect(code)
                 } else {
-                    _state.value = _state.value.copy(
-                        isConnecting = false,
-                        errorMessage = "Connection error: ${e.message}"
-                    )
-                }
-            }
-        }
-    }
-
-    private suspend fun tryDirectConnect(hostIp: String, port: Int, code: String): Boolean = withContext(Dispatchers.IO) {
-        val authCompleter = kotlinx.coroutines.CompletableDeferred<Boolean>()
-        try {
-            val request = Request.Builder().url("ws://$hostIp:$port").build()
-            val ws = okHttpClient.newWebSocket(request, object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    val authPayload = """{"type":"auth","code":"$code","deviceName":${json.encodeToString(Build.MODEL)}}"""
-                    webSocket.send(authPayload)
-                }
-
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    try {
-                        val root = json.parseToJsonElement(text).jsonObject
-                        val type = root["type"]?.jsonPrimitive?.content
-                        if (type == "auth_ok") {
-                            controllerWebSocket = webSocket
-                            lastConnectedHostIp = hostIp
-                            authCompleter.complete(true)
-                            handleControllerIncomingMessage(text)
-                        } else if (type == "auth_fail") {
-                            authCompleter.complete(false)
-                            handleControllerIncomingMessage(text)
-                        } else {
-                            handleControllerIncomingMessage(text)
-                        }
-                    } catch (_: Exception) {
-                        authCompleter.complete(false)
+                    scope.launch(Dispatchers.Main) {
+                        _state.value = _state.value.copy(
+                            isConnecting = false,
+                            errorMessage = "Connection error: ${e.message}"
+                        )
                     }
+                    scheduleAutoReconnect(code)
                 }
-
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    authCompleter.complete(false)
-                }
-            })
-
-            val connected = kotlinx.coroutines.withTimeoutOrNull(2000) {
-                authCompleter.await()
-            } ?: false
-
-            if (!connected) {
-                ws.cancel()
             }
-            connected
-        } catch (_: Exception) {
-            false
         }
     }
 
     private fun scheduleAutoReconnect(code: String) {
         if (_state.value.role != RemoteRole.CONTROLLER) return
-        reconnectJob?.cancel()
+        if (reconnectJob?.isActive == true) return
         reconnectJob = scope.launch {
-            kotlinx.coroutines.delay(3500)
+            kotlinx.coroutines.delay(2500)
             if (_state.value.role == RemoteRole.CONTROLLER && !_state.value.isConnected) {
                 Log.d(TAG, "Executing auto-reconnect to host...")
                 connectToHost(code, silent = true)
@@ -551,24 +537,48 @@ class RemoteControlManager(
         }
     }
 
-    private fun connectControllerWebSocket(hostIp: String, port: Int, code: String) {
+    private suspend fun connectControllerWebSocket(
+        hostIp: String,
+        port: Int,
+        code: String,
+        timeoutMs: Long = 5000
+    ): Boolean = withContext(Dispatchers.IO) {
+        val authCompleter = CompletableDeferred<Boolean>()
         lastConnectedHostIp = hostIp
+
         val request = Request.Builder()
             .url("ws://$hostIp:$port")
             .build()
 
-        controllerWebSocket = okHttpClient.newWebSocket(request, object : WebSocketListener() {
+        var currentWs: WebSocket? = null
+        currentWs = okHttpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 val authPayload = """{"type":"auth","code":"$code","deviceName":${json.encodeToString(Build.MODEL)}}"""
                 webSocket.send(authPayload)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                try {
+                    val root = json.parseToJsonElement(text).jsonObject
+                    val type = root["type"]?.jsonPrimitive?.content
+                    if (type == "auth_ok") {
+                        controllerWebSocket = webSocket
+                        authCompleter.complete(true)
+                    } else if (type == "auth_fail") {
+                        authCompleter.complete(false)
+                    }
+                } catch (_: Exception) {
+                    authCompleter.complete(false)
+                }
                 handleControllerIncomingMessage(text)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Log.w(TAG, "Controller WS connection failed: ${t.message}")
+                authCompleter.complete(false)
+                if (controllerWebSocket == webSocket) {
+                    controllerWebSocket = null
+                }
                 scope.launch(Dispatchers.Main) {
                     if (_state.value.role == RemoteRole.CONTROLLER) {
                         _state.value = _state.value.copy(
@@ -581,6 +591,11 @@ class RemoteControlManager(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                Log.d(TAG, "Controller WS closed: $reason (code=$code)")
+                authCompleter.complete(false)
+                if (controllerWebSocket == webSocket) {
+                    controllerWebSocket = null
+                }
                 scope.launch(Dispatchers.Main) {
                     if (_state.value.role == RemoteRole.CONTROLLER) {
                         _state.value = _state.value.copy(
@@ -592,6 +607,15 @@ class RemoteControlManager(
                 }
             }
         })
+
+        val success = kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+            authCompleter.await()
+        } ?: false
+
+        if (!success) {
+            currentWs.cancel()
+        }
+        success
     }
 
     private fun handleControllerIncomingMessage(msgStr: String) {
@@ -671,17 +695,31 @@ class RemoteControlManager(
 
     fun sendRemotePlay(channelId: String) {
         val msg = """{"type":"cmd","action":"play","channelId":"$channelId"}"""
-        controllerWebSocket?.send(msg)
+        val sent = controllerWebSocket?.send(msg) ?: false
+        if (!sent) handleSendFailure()
     }
 
     fun sendRemoteStop() {
         val msg = """{"type":"cmd","action":"stop"}"""
-        controllerWebSocket?.send(msg)
+        val sent = controllerWebSocket?.send(msg) ?: false
+        if (!sent) handleSendFailure()
     }
 
     fun sendRemoteVolume(vol: Float) {
         val msg = """{"type":"cmd","action":"setVolume","value":$vol}"""
-        controllerWebSocket?.send(msg)
+        val sent = controllerWebSocket?.send(msg) ?: false
+        if (!sent) handleSendFailure()
+    }
+
+    private fun handleSendFailure() {
+        Log.w(TAG, "Failed to send command over WebSocket. Scheduling reconnect.")
+        controllerWebSocket = null
+        scope.launch(Dispatchers.Main) {
+            if (_state.value.role == RemoteRole.CONTROLLER) {
+                _state.value = _state.value.copy(isConnecting = true, isConnected = false)
+                _state.value.pairingCode?.let { scheduleAutoReconnect(it) }
+            }
+        }
     }
 
     // =========================================================================
@@ -768,7 +806,7 @@ class RemoteControlManager(
         reconnectJob?.cancel()
         reconnectJob = null
 
-        releaseMulticastLock()
+        releaseHostLocks()
         hostJob?.cancel()
         hostJob = null
         controllerJob?.cancel()
