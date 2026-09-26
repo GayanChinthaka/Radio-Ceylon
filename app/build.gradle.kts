@@ -13,8 +13,8 @@ android {
         applicationId = "com.pokerlanka.radio_ceylon"
         minSdk = 24
         targetSdk = 35
-        versionCode = 205
-        versionName = "2.0.5"
+        versionCode = 206
+        versionName = "2.0.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

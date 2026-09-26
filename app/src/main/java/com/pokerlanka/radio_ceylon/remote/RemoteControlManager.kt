@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.pokerlanka.radio_ceylon.data.model.Channel
 import com.pokerlanka.radio_ceylon.data.repository.dataStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -119,7 +120,10 @@ class RemoteControlManager(
 
     // Controller resources
     @Volatile private var controllerWebSocket: WebSocket? = null
+    /** The attempt still waiting for auth_ok; anything else that authenticates is stale. */
+    @Volatile private var pendingControllerSocket: WebSocket? = null
     private var controllerJob: Job? = null
+    private var restoreJob: Job? = null
     private val okHttpClient = OkHttpClient.Builder()
         .readTimeout(15, TimeUnit.SECONDS)
         .pingInterval(10, TimeUnit.SECONDS)
@@ -446,8 +450,14 @@ class RemoteControlManager(
 
                     // 3. Connect via WebSocket
                     lastConnectedHostIp = hostInfo.first
-                    connectControllerWebSocket(hostInfo.first, hostInfo.second, code, timeoutMs = 5000)
+                    if (!connectControllerWebSocket(hostInfo.first, hostInfo.second, code, timeoutMs = 5000)) {
+                        scheduleAutoReconnect(code)
+                    }
                 }
+            } catch (e: CancellationException) {
+                // Replaced by a newer attempt, or stopped on purpose. Retrying from here used to
+                // cut the newer attempt's discovery short.
+                throw e
             } catch (e: Exception) {
                 if (silent) {
                     scheduleAutoReconnect(code)
@@ -520,6 +530,7 @@ class RemoteControlManager(
 
             // 4 broadcast attempts 600ms apart (matching Flutter)
             for (attempt in 0 until 4) {
+                if (!isActive) break
                 for (bcastAddr in broadcastAddresses) {
                     try {
                         val packet = DatagramPacket(payload, payload.size, bcastAddr, DISCOVERY_PORT)
@@ -528,7 +539,7 @@ class RemoteControlManager(
                 }
 
                 val attemptStart = System.currentTimeMillis()
-                while (System.currentTimeMillis() - attemptStart < 600) {
+                while (isActive && System.currentTimeMillis() - attemptStart < 600) {
                     try {
                         val replyPacket = DatagramPacket(buf, buf.size)
                         socket.receive(replyPacket)
@@ -576,8 +587,7 @@ class RemoteControlManager(
             .url("ws://$hostIp:$port")
             .build()
 
-        var currentWs: WebSocket? = null
-        currentWs = okHttpClient.newWebSocket(request, object : WebSocketListener() {
+        val ws = okHttpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 val authPayload = """{"type":"auth","code":"$code","deviceName":${json.encodeToString(Build.MODEL)}}"""
                 webSocket.send(authPayload)
@@ -588,6 +598,12 @@ class RemoteControlManager(
                     val root = json.parseToJsonElement(text).jsonObject
                     val type = root["type"]?.jsonPrimitive?.content
                     if (type == "auth_ok") {
+                        if (pendingControllerSocket !== webSocket) {
+                            // An attempt we already gave up on got through late. Keeping it
+                            // would leave two connections, and the host drops one of them.
+                            webSocket.cancel()
+                            return
+                        }
                         controllerWebSocket = webSocket
                         authCompleter.complete(true)
                     } else if (type == "auth_fail") {
@@ -599,49 +615,58 @@ class RemoteControlManager(
                 handleControllerIncomingMessage(text)
             }
 
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                // Answer the host's close at once, so a host that hung up is noticed now rather
+                // than at the next missed ping.
+                webSocket.close(1000, null)
+            }
+
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Log.w(TAG, "Controller WS connection failed: ${t.message}")
                 authCompleter.complete(false)
-                if (controllerWebSocket == webSocket) {
-                    controllerWebSocket = null
-                }
-                scope.launch(Dispatchers.Main) {
-                    if (_state.value.role == RemoteRole.CONTROLLER) {
-                        _state.value = _state.value.copy(
-                            isConnecting = true,
-                            isConnected = false
-                        )
-                        _state.value.pairingCode?.let { scheduleAutoReconnect(it) }
-                    }
-                }
+                onControllerSocketGone(webSocket)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 Log.d(TAG, "Controller WS closed: $reason (code=$code)")
                 authCompleter.complete(false)
-                if (controllerWebSocket == webSocket) {
-                    controllerWebSocket = null
-                }
-                scope.launch(Dispatchers.Main) {
-                    if (_state.value.role == RemoteRole.CONTROLLER) {
-                        _state.value = _state.value.copy(
-                            isConnecting = true,
-                            isConnected = false
-                        )
-                        _state.value.pairingCode?.let { scheduleAutoReconnect(it) }
-                    }
-                }
+                onControllerSocketGone(webSocket)
             }
         })
+        pendingControllerSocket = ws
 
-        val success = kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
-            authCompleter.await()
-        } ?: false
-
-        if (!success) {
-            currentWs.cancel()
+        var success = false
+        try {
+            success = kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+                authCompleter.await()
+            } ?: false
+        } finally {
+            if (pendingControllerSocket === ws) pendingControllerSocket = null
+            // Also when this attempt is cancelled: left running, it could still connect later.
+            if (!success) ws.cancel()
         }
         success
+    }
+
+    /**
+     * Only the live connection going away means the host was lost. A failed attempt is handled by
+     * the connect flow that made it, and a replaced or abandoned socket is noise. Treating those
+     * as a drop used to tear down a healthy connection about 20 s after it was made.
+     */
+    private fun onControllerSocketGone(webSocket: WebSocket) {
+        val wasLive = synchronized(this) {
+            (controllerWebSocket === webSocket).also { if (it) controllerWebSocket = null }
+        }
+        if (!wasLive) return
+        scope.launch(Dispatchers.Main) {
+            if (_state.value.role == RemoteRole.CONTROLLER) {
+                _state.value = _state.value.copy(
+                    isConnecting = true,
+                    isConnected = false
+                )
+                _state.value.pairingCode?.let { scheduleAutoReconnect(it) }
+            }
+        }
     }
 
     private fun handleControllerIncomingMessage(msgStr: String) {
@@ -794,8 +819,11 @@ class RemoteControlManager(
 
     fun restoreSession() {
         if (_state.value.role != RemoteRole.NONE) return
+        // The ViewModel's init and the first resume both land here. Two restores in flight
+        // opened two connections, and the host dropped one of them.
+        if (restoreJob?.isActive == true) return
 
-        scope.launch {
+        restoreJob = scope.launch {
             val preferences = try {
                 context.dataStore.data.first()
             } catch (_: Exception) {
@@ -883,6 +911,8 @@ class RemoteControlManager(
             controllerWebSocket?.close(1000, "Leaving")
         } catch (_: Exception) {}
         controllerWebSocket = null
+        pendingControllerSocket?.cancel()
+        pendingControllerSocket = null
 
         if (!keepRoleState) {
             _state.value = RemoteState()
