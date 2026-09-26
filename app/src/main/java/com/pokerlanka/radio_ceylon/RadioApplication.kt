@@ -16,6 +16,7 @@ class RadioApplication : Application() {
         const val CHANNEL_ID_MEDIA = "radio_ceylon_media_playback"
         const val CHANNEL_ID_ALARM = "radio_ceylon_alarm"
         const val CHANNEL_ID_UPDATES = "radio_ceylon_updates"
+        const val CHANNEL_ID_REMOTE = "radio_ceylon_remote_host"
     }
 
     private val applicationScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -60,9 +61,19 @@ class RadioApplication : Application() {
                 description = getString(R.string.update_channel_desc)
             }
 
+            val remoteChannel = NotificationChannel(
+                CHANNEL_ID_REMOTE,
+                getString(R.string.remote_host_channel_name),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = getString(R.string.remote_host_channel_desc)
+                setShowBadge(false)
+            }
+
             notificationManager?.createNotificationChannel(mediaChannel)
             notificationManager?.createNotificationChannel(alarmChannel)
             notificationManager?.createNotificationChannel(updatesChannel)
+            notificationManager?.createNotificationChannel(remoteChannel)
         }
     }
 }

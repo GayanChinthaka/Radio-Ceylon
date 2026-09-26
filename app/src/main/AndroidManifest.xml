@@ -8,6 +8,7 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
@@ -47,6 +48,15 @@
                 <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
+
+        <!--
+            Keeps a hosting phone reachable over Wi-Fi with its screen off. The connectedDevice
+            type is satisfied by the CHANGE_WIFI_MULTICAST_STATE permission declared above.
+        -->
+        <service
+            android:name=".remote.RemoteHostService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
 
         <!-- Android Auto Automotive Meta-data -->
         <meta-data

@@ -23,6 +23,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -58,7 +59,8 @@ data class RemoteState(
     // Controller-mirrored state:
     val remoteChannels: List<Channel> = emptyList(),
     val remoteCurrentChannelId: String? = null,
-    val remoteIsPlaying: Boolean = false,
+    /** The host's PlaybackStatus name: IDLE, BUFFERING, PLAYING or ERROR. */
+    val remotePlaybackStatus: String = "IDLE",
     val remoteVolume: Float = 1.0f
 )
 
@@ -67,7 +69,7 @@ class RemoteControlManager(
     private val onExecuteHostCommand: (action: String, channelId: String?, volume: Float?) -> Unit,
     private val getHostChannels: () -> List<Channel>,
     private val getHostCurrentChannelId: () -> String?,
-    private val isHostPlaying: () -> Boolean,
+    private val getHostPlaybackStatus: () -> String,
     private val getHostVolume: () -> Float
 ) {
     companion object {
@@ -93,11 +95,12 @@ class RemoteControlManager(
     // Host resources
     private var hostUdpSocket: DatagramSocket? = null
     private var hostWsServer: WebSocketServer? = null
-    private var authenticatedHostClient: org.java_websocket.WebSocket? = null
+    @Volatile private var authenticatedHostClient: org.java_websocket.WebSocket? = null
     private var hostJob: Job? = null
+    private var hostServiceStarted = false
 
     // Controller resources
-    private var controllerWebSocket: WebSocket? = null
+    @Volatile private var controllerWebSocket: WebSocket? = null
     private var controllerJob: Job? = null
     private val okHttpClient = OkHttpClient.Builder()
         .readTimeout(15, TimeUnit.SECONDS)
@@ -173,6 +176,8 @@ class RemoteControlManager(
     fun startHosting(reuseCode: String? = null) {
         stopAll()
         acquireHostLocks()
+        RemoteHostService.start(context)
+        hostServiceStarted = true
 
         val code = reuseCode ?: String.format("%06d", Random.nextInt(100000, 1000000))
         _state.value = RemoteState(
@@ -337,19 +342,22 @@ class RemoteControlManager(
     }
 
     fun broadcastHostSync() {
+        // Gated on the socket rather than on isConnected: that flag is set on the main thread a
+        // moment after auth, which used to swallow the first sync a new controller depends on.
         val client = authenticatedHostClient ?: return
-        if (_state.value.role != RemoteRole.HOST || !_state.value.isConnected) return
+        if (_state.value.role != RemoteRole.HOST) return
         try {
             val channels = getHostChannels()
             val currentChannelId = getHostCurrentChannelId()
-            val isPlaying = isHostPlaying()
+            val status = getHostPlaybackStatus()
             val volume = getHostVolume()
 
             val channelJsonArray = channels.joinToString(",", "[", "]") { ch ->
                 """{"id":"${ch.id}","name":${json.encodeToString(ch.name)},"url":${json.encodeToString(ch.url)},"logo":${json.encodeToString(ch.logo)},"isBookmarked":${ch.isBookmarked}}"""
             }
 
-            val syncMsg = """{"type":"sync","currentChannelId":${json.encodeToString(currentChannelId)},"isPlaying":$isPlaying,"volume":$volume,"channels":$channelJsonArray}"""
+            // isPlaying stays for controllers that predate "status".
+            val syncMsg = """{"type":"sync","currentChannelId":${json.encodeToString(currentChannelId)},"isPlaying":${status == "PLAYING"},"status":"$status","volume":$volume,"channels":$channelJsonArray}"""
             client.send(syncMsg)
         } catch (e: Exception) {
             Log.e(TAG, "Error broadcasting host sync: ${e.message}")
@@ -657,6 +665,9 @@ class RemoteControlManager(
                         rawCurId.jsonPrimitive.content
                     }
                     val isPlaying = root["isPlaying"]?.jsonPrimitive?.booleanOrNull ?: false
+                    // Older hosts only send isPlaying, which reports buffering as stopped.
+                    val status = root["status"]?.jsonPrimitive?.contentOrNull
+                        ?: if (isPlaying) "PLAYING" else "IDLE"
                     val vol = root["volume"]?.jsonPrimitive?.doubleOrNull?.toFloat() ?: 1.0f
 
                     val chList = mutableListOf<Channel>()
@@ -681,8 +692,8 @@ class RemoteControlManager(
                     scope.launch(Dispatchers.Main) {
                         _state.value = _state.value.copy(
                             remoteChannels = if (chList.isNotEmpty()) chList else _state.value.remoteChannels,
-                            remoteCurrentChannelId = if (isPlaying) curId else null,
-                            remoteIsPlaying = isPlaying,
+                            remoteCurrentChannelId = if (status == "IDLE") null else curId,
+                            remotePlaybackStatus = status,
                             remoteVolume = vol
                         )
                     }
@@ -696,7 +707,16 @@ class RemoteControlManager(
     fun sendRemotePlay(channelId: String) {
         val msg = """{"type":"cmd","action":"play","channelId":"$channelId"}"""
         val sent = controllerWebSocket?.send(msg) ?: false
-        if (!sent) handleSendFailure()
+        if (!sent) {
+            handleSendFailure()
+            return
+        }
+        // Show the tap straight away, as local playback does. The host always answers a play
+        // with a sync, which replaces this with what it is actually doing.
+        _state.value = _state.value.copy(
+            remoteCurrentChannelId = channelId,
+            remotePlaybackStatus = "BUFFERING"
+        )
     }
 
     fun sendRemoteStop() {
@@ -807,6 +827,10 @@ class RemoteControlManager(
         reconnectJob = null
 
         releaseHostLocks()
+        if (hostServiceStarted) {
+            RemoteHostService.stop(context)
+            hostServiceStarted = false
+        }
         hostJob?.cancel()
         hostJob = null
         controllerJob?.cancel()

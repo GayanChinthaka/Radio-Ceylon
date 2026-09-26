@@ -8,4 +8,8 @@
     <string name="update_channel_name">App Updates</string>
     <string name="update_channel_desc">Notifies you when a new version of Radio Ceylon is released</string>
     <string name="update_available_title">Update available</string>
+    <string name="remote_host_channel_name">Remote Control</string>
+    <string name="remote_host_channel_desc">Shown while another phone can control playback on this one</string>
+    <string name="remote_host_notification_title">Remote control is on</string>
+    <string name="remote_host_notification_text">A paired phone on this Wi-Fi can control playback here</string>
 </resources>

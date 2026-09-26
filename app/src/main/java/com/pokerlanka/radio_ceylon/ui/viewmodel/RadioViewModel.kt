@@ -59,7 +59,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     private val playHistoryRepository = PlayHistoryRepository(application)
     private val alarmScheduler = RadioAlarmScheduler(application)
 
-    val remoteControlManager = RemoteControlManager(
+    val remoteControlManager: RemoteControlManager = RemoteControlManager(
         context = application,
         onExecuteHostCommand = { action, channelId, vol ->
             when (action) {
@@ -67,7 +67,12 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                     if (channelId != null) {
                         viewModelScope.launch {
                             val all = channelRepository.getChannelsOnce()
-                            all.firstOrNull { it.id == channelId }?.let { playChannel(it) }
+                            val target = all.firstOrNull { it.id == channelId }
+                            // playChannel() toggles, which suits a tap on this phone. A remote
+                            // "play" must not stop a station the controller had not seen start.
+                            if (target != null && !isPlayingOrBuffering(target)) playChannel(target)
+                            // Always answer: the controller shows "buffering" until it hears back.
+                            remoteControlManager.broadcastHostSync()
                         }
                     }
                 }
@@ -79,11 +84,18 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         },
         getHostChannels = { channels.value },
         getHostCurrentChannelId = { currentPlayingChannel.value?.id },
-        isHostPlaying = { playbackStatus.value == PlaybackStatus.PLAYING },
+        getHostPlaybackStatus = { playbackStatus.value.name },
         getHostVolume = { volume.value }
     )
 
     val remoteState: StateFlow<RemoteState> = remoteControlManager.state
+
+    /**
+     * While driving another phone the UI mirrors that phone, so every path that writes this
+     * phone's own (idle) player state checks this first.
+     */
+    private val isControllingRemote: Boolean
+        get() = remoteState.value.let { it.role == RemoteRole.CONTROLLER && it.isConnected }
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
@@ -179,12 +191,16 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
         // Synchronize remote controller state to local UI observables when acting as Controller
         viewModelScope.launch {
+            var wasControlling = false
             remoteControlManager.state.collect { rState ->
-                if (rState.role == RemoteRole.CONTROLLER && rState.isConnected) {
+                val controlling = rState.role == RemoteRole.CONTROLLER && rState.isConnected
+                if (controlling) {
                     _volume.value = rState.remoteVolume
-                    _playbackStatus.value = if (rState.remoteIsPlaying) PlaybackStatus.PLAYING else PlaybackStatus.IDLE
+                    val status = PlaybackStatus.entries
+                        .firstOrNull { it.name == rState.remotePlaybackStatus } ?: PlaybackStatus.IDLE
+                    _playbackStatus.value = status
                     val targetId = rState.remoteCurrentChannelId
-                    if (targetId == null || !rState.remoteIsPlaying) {
+                    if (targetId == null || status == PlaybackStatus.IDLE) {
                         _currentPlayingChannel.value = null
                     } else {
                         val all = rState.remoteChannels.ifEmpty { channelRepository.getChannelsOnce() }
@@ -192,7 +208,15 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                         _currentPlayingChannel.value = channel
                         if (channel != null) refreshDynamicAccent(channel)
                     }
+                } else if (wasControlling) {
+                    // The link is gone, dropped or disconnected. Taps now reach this phone's own
+                    // player, so show that instead of what the host was last doing.
+                    _currentPlayingChannel.value = null
+                    _playbackStatus.value = PlaybackStatus.IDLE
+                    mediaController?.let { _volume.value = it.volume }
+                    updatePlayerState()
                 }
+                wasControlling = controlling
             }
         }
 
@@ -288,13 +312,16 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                _playbackStatus.value = PlaybackStatus.ERROR
+                if (!isControllingRemote) _playbackStatus.value = PlaybackStatus.ERROR
             }
         })
     }
 
     private fun updatePlayerState() {
         val controller = mediaController ?: return
+        // Runs on every resume and player event. On a controller this phone's player is idle, and
+        // letting it through wiped the mirrored host state, which hid the mini player.
+        if (isControllingRemote) return
         when {
             controller.isPlaying || (controller.playWhenReady && controller.playbackState == Player.STATE_READY) -> {
                 _playbackStatus.value = PlaybackStatus.PLAYING
@@ -318,6 +345,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun updatePlayingChannelFromItem(mediaItem: MediaItem?) {
+        if (isControllingRemote) return
         if (mediaItem == null) {
             _currentPlayingChannel.value = null
             return
@@ -326,29 +354,29 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val all = channelRepository.getChannelsOnce()
             val channel = all.firstOrNull { it.id == mediaId }
+            if (isControllingRemote) return@launch
             _currentPlayingChannel.value = channel
             if (channel != null) refreshDynamicAccent(channel)
         }
     }
 
+    private fun isPlayingOrBuffering(channel: Channel): Boolean =
+        _currentPlayingChannel.value?.id == channel.id &&
+            (_playbackStatus.value == PlaybackStatus.PLAYING || _playbackStatus.value == PlaybackStatus.BUFFERING)
+
     fun playChannel(channel: Channel) {
-        val rState = remoteState.value
-        if (rState.role == RemoteRole.CONTROLLER && rState.isConnected) {
-            if (_currentPlayingChannel.value?.id == channel.id && _playbackStatus.value == PlaybackStatus.PLAYING) {
-                remoteControlManager.sendRemoteStop()
-            } else {
-                remoteControlManager.sendRemotePlay(channel.id)
-            }
+        // Tapping the station that is already on stops it, whether it plays here or on the host.
+        if (isPlayingOrBuffering(channel)) {
+            stopPlayback()
+            return
+        }
+
+        if (isControllingRemote) {
+            remoteControlManager.sendRemotePlay(channel.id)
             return
         }
 
         val controller = mediaController ?: return
-
-        if (_currentPlayingChannel.value?.id == channel.id &&
-            (_playbackStatus.value == PlaybackStatus.PLAYING || _playbackStatus.value == PlaybackStatus.BUFFERING)) {
-            stopPlayback()
-            return
-        }
 
         _currentPlayingChannel.value = channel
         _playbackStatus.value = PlaybackStatus.BUFFERING
@@ -377,8 +405,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopPlayback() {
-        val rState = remoteState.value
-        if (rState.role == RemoteRole.CONTROLLER && rState.isConnected) {
+        if (isControllingRemote) {
             remoteControlManager.sendRemoteStop()
             return
         }
@@ -391,8 +418,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setVolume(vol: Float) {
         val clamped = vol.coerceIn(0.0f, 1.0f)
-        val rState = remoteState.value
-        if (rState.role == RemoteRole.CONTROLLER && rState.isConnected) {
+        if (isControllingRemote) {
             _volume.value = clamped
             remoteControlManager.sendRemoteVolume(clamped)
             return
@@ -405,7 +431,12 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     // Remote Control delegations
     fun startRemoteHosting() = remoteControlManager.startHosting()
     fun refreshRemoteHostCode() = remoteControlManager.refreshHostCode()
-    fun connectRemoteToHost(code: String) = remoteControlManager.connectToHost(code)
+    fun connectRemoteToHost(code: String) {
+        // From here the audio comes from the other phone and the mini player mirrors it, so a
+        // stream left playing on this phone would have nothing on screen to stop it.
+        stopPlayback()
+        remoteControlManager.connectToHost(code)
+    }
     fun disconnectRemote() = remoteControlManager.stopAll()
     fun stopAndForgetRemote() = remoteControlManager.stopAndForget()
     fun stopRemoteControl() = remoteControlManager.stopAndForget()
