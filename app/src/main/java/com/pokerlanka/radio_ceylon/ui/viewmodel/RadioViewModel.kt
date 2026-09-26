@@ -34,6 +34,7 @@ import com.pokerlanka.radio_ceylon.ui.theme.asReadableAccent
 import com.pokerlanka.radio_ceylon.remote.RemoteControlManager
 import com.pokerlanka.radio_ceylon.remote.RemoteRole
 import com.pokerlanka.radio_ceylon.remote.RemoteState
+import com.pokerlanka.radio_ceylon.remote.SavedPairing
 import com.pokerlanka.radio_ceylon.service.RadioMediaLibraryService
 import com.pokerlanka.radio_ceylon.service.SleepTimerManager
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -89,6 +90,9 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     val remoteState: StateFlow<RemoteState> = remoteControlManager.state
+
+    val savedRemotePairing: StateFlow<SavedPairing?> = remoteControlManager.savedPairing
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     /**
      * While driving another phone the UI mirrors that phone, so every path that writes this
@@ -437,7 +441,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         stopPlayback()
         remoteControlManager.connectToHost(code)
     }
-    fun disconnectRemote() = remoteControlManager.stopAll()
+    fun disconnectRemote() = remoteControlManager.disconnect()
     fun stopAndForgetRemote() = remoteControlManager.stopAndForget()
     fun stopRemoteControl() = remoteControlManager.stopAndForget()
     fun onAppResumed() {

@@ -63,6 +63,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -87,6 +88,7 @@ import coil.request.ImageRequest
 import com.pokerlanka.radio_ceylon.data.model.Channel
 import com.pokerlanka.radio_ceylon.remote.RemoteRole
 import com.pokerlanka.radio_ceylon.remote.RemoteState
+import com.pokerlanka.radio_ceylon.remote.SavedPairing
 import com.pokerlanka.radio_ceylon.ui.viewmodel.RadioViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -96,7 +98,14 @@ fun RemoteControlScreen(
     onNavigateBack: () -> Unit
 ) {
     val remoteState by viewModel.remoteState.collectAsState()
+    val savedPairing by viewModel.savedRemotePairing.collectAsState()
     var isEnteringCode by remember { mutableStateOf(false) }
+
+    // Once a role is taken the code has done its job; without this, a later Disconnect landed
+    // back on an empty code field instead of the Reconnect option.
+    LaunchedEffect(remoteState.role) {
+        if (remoteState.role != RemoteRole.NONE) isEnteringCode = false
+    }
 
     BackHandler {
         if (isEnteringCode && remoteState.role == RemoteRole.NONE) {
@@ -159,7 +168,8 @@ fun RemoteControlScreen(
                     ControllerConnectingOrErrorView(
                         state = remoteState,
                         onRetry = { remoteState.pairingCode?.let { viewModel.connectRemoteToHost(it) } },
-                        onCancel = { viewModel.stopRemoteControl() }
+                        // Giving up on this attempt must not throw away a pairing that worked before.
+                        onCancel = { viewModel.disconnectRemote() }
                     )
                 }
                 isEnteringCode -> {
@@ -171,6 +181,9 @@ fun RemoteControlScreen(
                 }
                 else -> {
                     RoleSelectionView(
+                        savedPairing = savedPairing,
+                        onReconnect = { saved -> viewModel.connectRemoteToHost(saved.code) },
+                        onForgetSaved = { viewModel.stopAndForgetRemote() },
                         onSelectHost = { viewModel.startRemoteHosting() },
                         onSelectController = { isEnteringCode = true }
                     )
@@ -182,6 +195,9 @@ fun RemoteControlScreen(
 
 @Composable
 private fun RoleSelectionView(
+    savedPairing: SavedPairing?,
+    onReconnect: (SavedPairing) -> Unit,
+    onForgetSaved: () -> Unit,
     onSelectHost: () -> Unit,
     onSelectController: () -> Unit
 ) {
@@ -199,6 +215,24 @@ private fun RoleSelectionView(
         )
 
         Spacer(modifier = Modifier.height(8.dp))
+
+        if (savedPairing != null) {
+            val hostName = savedPairing.hostName ?: "the other device"
+            RoleCard(
+                icon = Icons.Default.CastConnected,
+                title = "Reconnect to $hostName",
+                description = "Control it again without entering the 6-digit code.",
+                onClick = { onReconnect(savedPairing) }
+            )
+            TextButton(
+                onClick = onForgetSaved,
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            ) {
+                Icon(Icons.Default.LinkOff, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Forget $hostName", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
 
         RoleCard(
             icon = Icons.Default.Speaker,
@@ -533,6 +567,11 @@ private fun ControllerConnectingOrErrorView(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Spacer(modifier = Modifier.height(24.dp))
+            // Retries run on their own and keep this spinner up, so this is the way out.
+            OutlinedButton(onClick = onCancel, shape = RoundedCornerShape(16.dp)) {
+                Text("Cancel")
+            }
         } else if (state.errorMessage != null) {
             Icon(
                 imageVector = Icons.Default.Info,

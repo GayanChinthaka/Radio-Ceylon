@@ -5,6 +5,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
 import android.util.Log
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.pokerlanka.radio_ceylon.data.model.Channel
@@ -13,10 +14,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,6 +67,9 @@ data class RemoteState(
     val remoteVolume: Float = 1.0f
 )
 
+/** A host this phone has controlled before, so it can be reconnected without the code. */
+data class SavedPairing(val code: String, val hostName: String?)
+
 class RemoteControlManager(
     private val context: Context,
     private val onExecuteHostCommand: (action: String, channelId: String?, volume: Float?) -> Unit,
@@ -82,12 +88,24 @@ class RemoteControlManager(
         private val KEY_SESSION_CODE = stringPreferencesKey("remote_session_code")
         private val KEY_SESSION_PEER = stringPreferencesKey("remote_session_peer")
         private val KEY_SESSION_HOST_IP = stringPreferencesKey("remote_session_host_ip")
+        // Set by an explicit Disconnect: keep the pairing, but only reconnect when asked.
+        private val KEY_SESSION_PAUSED = booleanPreferencesKey("remote_session_paused")
     }
 
     private val scope = CoroutineScope(Dispatchers.IO + Job())
 
     private val _state = MutableStateFlow(RemoteState())
     val state: StateFlow<RemoteState> = _state.asStateFlow()
+
+    /** The host this phone last controlled successfully, for a one-tap reconnect. */
+    val savedPairing: Flow<SavedPairing?> = context.dataStore.data.map { preferences ->
+        val code = preferences[KEY_SESSION_CODE]
+        if (preferences[KEY_SESSION_ROLE] == RemoteRole.CONTROLLER.name && code != null) {
+            SavedPairing(code, preferences[KEY_SESSION_PEER])
+        } else {
+            null
+        }
+    }
 
     private var lastConnectedHostIp: String? = null
     private var reconnectJob: Job? = null
@@ -754,6 +772,7 @@ class RemoteControlManager(
                     preferences[KEY_SESSION_CODE] = code
                     if (peerName != null) preferences[KEY_SESSION_PEER] = peerName
                     if (hostIp != null) preferences[KEY_SESSION_HOST_IP] = hostIp
+                    preferences.remove(KEY_SESSION_PAUSED)
                 }
             } catch (_: Exception) {}
         }
@@ -767,6 +786,7 @@ class RemoteControlManager(
                     preferences.remove(KEY_SESSION_CODE)
                     preferences.remove(KEY_SESSION_PEER)
                     preferences.remove(KEY_SESSION_HOST_IP)
+                    preferences.remove(KEY_SESSION_PAUSED)
                 }
             } catch (_: Exception) {}
         }
@@ -795,6 +815,8 @@ class RemoteControlManager(
                     }
                 }
                 RemoteRole.CONTROLLER.name -> {
+                    // Disconnected on purpose: the Remote Control screen offers Reconnect instead.
+                    if (preferences[KEY_SESSION_PAUSED] == true) return@launch
                     if (peer != null) {
                         _state.value = _state.value.copy(peerDeviceName = peer)
                     }
@@ -819,6 +841,16 @@ class RemoteControlManager(
 
     fun stopAndForget() {
         clearPersistedSession()
+        stopAll()
+    }
+
+    /** Ends the connection but keeps the pairing, so the user can reconnect without the code. */
+    fun disconnect() {
+        scope.launch {
+            try {
+                context.dataStore.edit { preferences -> preferences[KEY_SESSION_PAUSED] = true }
+            } catch (_: Exception) {}
+        }
         stopAll()
     }
 
