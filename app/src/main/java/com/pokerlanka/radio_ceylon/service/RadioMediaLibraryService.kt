@@ -76,6 +76,9 @@ class RadioMediaLibraryService : MediaLibraryService() {
 
     private var reconnectAttempt: Int = 0
 
+    /** Last station that played, so Next/Previous still work after Stop has cleared the player. */
+    private var lastStationId: String? = null
+
     companion object {
         const val ROOT_ID = "[root]"
         const val FAVORITES_ID = "[favorites]"
@@ -83,6 +86,14 @@ class RadioMediaLibraryService : MediaLibraryService() {
 
         const val ACTION_PLAY_CHANNEL = "com.pokerlanka.radio_ceylon.ACTION_PLAY_CHANNEL"
         const val EXTRA_CHANNEL_ID = "channel_id"
+
+        /** Live streams have no tracks to skip, so Next/Previous move between stations instead. */
+        private val STATION_SKIP_COMMANDS = intArrayOf(
+            Player.COMMAND_SEEK_TO_NEXT,
+            Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+            Player.COMMAND_SEEK_TO_PREVIOUS,
+            Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+        )
     }
 
     override fun onCreate() {
@@ -154,6 +165,7 @@ class RadioMediaLibraryService : MediaLibraryService() {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                mediaItem?.mediaId?.takeIf { it.isNotBlank() }?.let { lastStationId = it }
                 endStatsSession()
                 if (basePlayer.isPlaying) beginStatsSession(mediaItem?.mediaId)
             }
@@ -165,6 +177,25 @@ class RadioMediaLibraryService : MediaLibraryService() {
                 stop()
                 clearMediaItems()
             }
+
+            // Next/Previous (notification, steering wheel buttons, car launchers) switch stations.
+            override fun getAvailableCommands(): Player.Commands =
+                super.getAvailableCommands().buildUpon().addAll(*STATION_SKIP_COMMANDS).build()
+
+            override fun isCommandAvailable(command: Int): Boolean =
+                command in STATION_SKIP_COMMANDS || super.isCommandAvailable(command)
+
+            override fun hasNextMediaItem(): Boolean = true
+
+            override fun hasPreviousMediaItem(): Boolean = true
+
+            override fun seekToNext() = switchStation(1)
+
+            override fun seekToNextMediaItem() = switchStation(1)
+
+            override fun seekToPrevious() = switchStation(-1)
+
+            override fun seekToPreviousMediaItem() = switchStation(-1)
         }
 
         val sessionActivityPendingIntent = PendingIntent.getActivity(
@@ -254,6 +285,24 @@ class RadioMediaLibraryService : MediaLibraryService() {
                 player.prepare()
                 player.play()
             }
+        }
+    }
+
+    /** Plays the station [step] places away from the current one in the user's station order, wrapping around. */
+    private fun switchStation(step: Int) {
+        serviceScope.launch {
+            val channels = channelRepository.getChannelsOnce()
+            if (channels.isEmpty()) return@launch
+            val currentId = player.currentMediaItem?.mediaId ?: lastStationId
+            val index = channels.indexOfFirst { it.id == currentId }
+            val target = when {
+                index >= 0 -> Math.floorMod(index + step, channels.size)
+                step > 0 -> 0
+                else -> channels.lastIndex
+            }
+            player.setMediaItem(createMediaItem(channels[target]))
+            player.prepare()
+            player.play()
         }
     }
 
@@ -459,9 +508,18 @@ class RadioMediaLibraryService : MediaLibraryService() {
             showPauseButton: Boolean
         ): ImmutableList<CommandButton> {
             val builder = ImmutableList.builder<CommandButton>()
+            // Compact view order: previous (0), play/stop (1), next (2).
             val extras = Bundle().apply {
-                putInt(COMMAND_KEY_COMPACT_VIEW_INDEX, 0)
+                putInt(COMMAND_KEY_COMPACT_VIEW_INDEX, 1)
             }
+
+            val previousButton = CommandButton.Builder(CommandButton.ICON_PREVIOUS)
+                .setPlayerCommand(Player.COMMAND_SEEK_TO_PREVIOUS)
+                .setIconResId(androidx.media3.session.R.drawable.media3_icon_previous)
+                .setDisplayName("Previous station")
+                .setExtras(Bundle().apply { putInt(COMMAND_KEY_COMPACT_VIEW_INDEX, 0) })
+                .build()
+            builder.add(previousButton)
 
             if (showPauseButton) {
                 // Live radio: display STOP instead of PAUSE
@@ -481,6 +539,14 @@ class RadioMediaLibraryService : MediaLibraryService() {
                     .build()
                 builder.add(playButton)
             }
+
+            val nextButton = CommandButton.Builder(CommandButton.ICON_NEXT)
+                .setPlayerCommand(Player.COMMAND_SEEK_TO_NEXT)
+                .setIconResId(androidx.media3.session.R.drawable.media3_icon_next)
+                .setDisplayName("Next station")
+                .setExtras(Bundle().apply { putInt(COMMAND_KEY_COMPACT_VIEW_INDEX, 2) })
+                .build()
+            builder.add(nextButton)
             return builder.build()
         }
     }
