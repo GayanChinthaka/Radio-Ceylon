@@ -101,16 +101,18 @@ fun HomeScreen(
     val savedTabIndex by viewModel.lastTabIndex.collectAsState()
     val remoteState by viewModel.remoteState.collectAsState()
 
-    var selectedTabIndex by remember { mutableIntStateOf(savedTabIndex) }
+    var selectedTabIndex by remember { mutableIntStateOf(savedTabIndex ?: 0) }
     var showMenu by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
     var showActiveAlarmDialog by remember { mutableStateOf(false) }
 
-    // The stored tab arrives a frame or two after the first composition, so adopt it once.
+    // The stored tab arrives a frame or two after the first composition (savedTabIndex is null
+    // until then), so adopt it once when it is actually loaded.
     var hasAdoptedSavedTab by remember { mutableStateOf(false) }
     LaunchedEffect(savedTabIndex) {
+        val stored = savedTabIndex ?: return@LaunchedEffect
         if (!hasAdoptedSavedTab) {
-            selectedTabIndex = savedTabIndex
+            selectedTabIndex = stored
             hasAdoptedSavedTab = true
         }
     }

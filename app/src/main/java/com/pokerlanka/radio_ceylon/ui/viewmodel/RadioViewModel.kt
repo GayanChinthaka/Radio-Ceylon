@@ -127,8 +127,9 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     val gridColumns: StateFlow<Int> = settingsRepository.gridColumnsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 2)
 
-    val lastTabIndex: StateFlow<Int> = settingsRepository.lastTabIndexFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+    /** Null until the stored value has been read, so the UI can tell "not loaded" from "All". */
+    val lastTabIndex: StateFlow<Int?> = settingsRepository.lastTabIndexFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val streamQuality: StateFlow<StreamQuality> = settingsRepository.streamQualityFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StreamQuality.AUTO)
